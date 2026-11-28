@@ -108,7 +108,7 @@ function isValidDashboardSession(token) {
 function dashboardAuth(req, res, next) {
   const publicPaths = new Set([
     "/health", "/supabase-health", "/auth/session", "/auth/login",
-    "/auth/callback", "/auth/instagram/callback", "/auth/youtube/callback"
+    "/auth/callback", "/auth/instagram/callback", "/auth/facebook/callback", "/auth/youtube/callback"
   ]);
   if (publicPaths.has(req.path)) return next();
 
