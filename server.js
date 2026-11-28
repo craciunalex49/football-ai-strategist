@@ -189,29 +189,14 @@ const tiktokTokenProvider = tokenStore
     })
   : null;
 
-const INSTAGRAM_CLIENT_ID = process.env.INSTAGRAM_CLIENT_ID;
-const INSTAGRAM_CLIENT_SECRET = process.env.INSTAGRAM_CLIENT_SECRET;
 const INSTAGRAM_REDIRECT_URI = process.env.INSTAGRAM_REDIRECT_URI;
 const pendingInstagramStates = new Map();
 
 const instagramTokenProvider = tokenStore
   ? createTikTokTokenProvider({
       tokenStore,
-      refreshAccessToken: async ({ refreshToken }) => {
-        const url = new URL("https://graph.instagram.com/refresh_access_token");
-        url.searchParams.set("grant_type", "ig_refresh_token");
-        url.searchParams.set("access_token", refreshToken);
-        const response = await fetch(url.toString());
-        const result = await response.json();
-        if (!response.ok || !result.access_token || !result.expires_in) {
-          console.error("Instagram token refresh failed:", response.status);
-          throw new Error("Instagram token refresh failed. Reconnect this account.");
-        }
-        return {
-          access_token: result.access_token,
-          refresh_token: result.access_token,
-          expires_in: result.expires_in
-        };
+      refreshAccessToken: async () => {
+        throw new Error("Instagram Facebook Login token expired. Reconnect this account.");
       }
     })
   : null;
@@ -594,9 +579,10 @@ app.get("/auth/callback", async (req, res) => {
   }
 });
 app.get("/oauth/instagram", (req, res) => {
-  if (!INSTAGRAM_CLIENT_ID || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET) {
-    return res.status(503).send("Instagram OAuth is not configured on the backend.");
+  if (!FACEBOOK_APP_ID || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("Instagram Facebook Login is not configured on the backend.");
   }
+
   const stateValue = crypto.randomBytes(32).toString("hex");
   const signature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
   pendingInstagramStates.set(stateValue, Date.now());
@@ -604,11 +590,11 @@ app.get("/oauth/instagram", (req, res) => {
     if (Date.now() - createdAt > 10 * 60 * 1000) pendingInstagramStates.delete(key);
   }
 
-  const url = new URL("https://www.instagram.com/oauth/authorize");
-  url.searchParams.set("client_id", INSTAGRAM_CLIENT_ID);
+  const url = new URL("https://www.facebook.com/" + FACEBOOK_GRAPH_VERSION + "/dialog/oauth");
+  url.searchParams.set("client_id", FACEBOOK_APP_ID);
   url.searchParams.set("redirect_uri", INSTAGRAM_REDIRECT_URI);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", "instagram_business_basic");
+  url.searchParams.set("scope", "instagram_basic,instagram_manage_insights,pages_show_list,pages_read_engagement");
   url.searchParams.set("state", stateValue + "." + signature);
   return res.redirect(url.toString());
 });
@@ -619,8 +605,8 @@ app.get("/auth/instagram/callback", async (req, res) => {
   if (typeof code !== "string" || typeof state !== "string") {
     return res.status(400).send("Missing Instagram authorization response.");
   }
-  if (!INSTAGRAM_CLIENT_ID || !INSTAGRAM_CLIENT_SECRET || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET || !supabase) {
-    return res.status(503).send("Instagram OAuth backend configuration is incomplete.");
+  if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("Instagram Facebook Login backend configuration is incomplete.");
   }
 
   const separator = state.lastIndexOf(".");
@@ -641,74 +627,89 @@ app.get("/auth/instagram/callback", async (req, res) => {
   pendingInstagramStates.delete(stateValue);
 
   try {
-    const body = new URLSearchParams({
-      client_id: INSTAGRAM_CLIENT_ID,
-      client_secret: INSTAGRAM_CLIENT_SECRET,
-      grant_type: "authorization_code",
-      redirect_uri: INSTAGRAM_REDIRECT_URI,
-      code
-    });
-    const shortResponse = await fetch("https://api.instagram.com/oauth/access_token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body
-    });
+    const exchangeUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
+    exchangeUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
+    exchangeUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
+    exchangeUrl.searchParams.set("redirect_uri", INSTAGRAM_REDIRECT_URI);
+    exchangeUrl.searchParams.set("code", code);
+    const shortResponse = await fetch(exchangeUrl.toString());
     const shortToken = await shortResponse.json();
-    if (!shortResponse.ok || !shortToken.access_token || !shortToken.user_id) {
-      console.error("Instagram code exchange failed:", shortResponse.status);
-      return res.status(502).send("Could not exchange the Instagram authorization code.");
+    if (!shortResponse.ok || !shortToken.access_token) {
+      console.error("Instagram Facebook code exchange failed:", shortResponse.status);
+      return res.status(502).send("Could not exchange the Facebook authorization code for Instagram.");
     }
 
-    const exchangeUrl = new URL("https://graph.instagram.com/access_token");
-    exchangeUrl.searchParams.set("grant_type", "ig_exchange_token");
-    exchangeUrl.searchParams.set("client_secret", INSTAGRAM_CLIENT_SECRET);
-    exchangeUrl.searchParams.set("access_token", shortToken.access_token);
-    const longResponse = await fetch(exchangeUrl.toString());
+    const longUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
+    longUrl.searchParams.set("grant_type", "fb_exchange_token");
+    longUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
+    longUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
+    longUrl.searchParams.set("fb_exchange_token", shortToken.access_token);
+    const longResponse = await fetch(longUrl.toString());
     const longToken = await longResponse.json();
-    if (!longResponse.ok || !longToken.access_token || !longToken.expires_in) {
-      console.error("Instagram long-lived token exchange failed:", longResponse.status);
-      return res.status(502).send("Could not obtain a long-lived Instagram token.");
+    if (!longResponse.ok || !longToken.access_token) {
+      console.error("Instagram Facebook long-lived token exchange failed:", longResponse.status);
+      return res.status(502).send("Could not obtain a long-lived Facebook user token for Instagram.");
     }
 
-    const profileUrl = new URL("https://graph.instagram.com/me");
-    profileUrl.searchParams.set("fields", "user_id,username,account_type,media_count");
-    profileUrl.searchParams.set("access_token", longToken.access_token);
-    const profileResponse = await fetch(profileUrl.toString());
-    const profile = await profileResponse.json();
-    const externalId = String(profile.user_id || profile.id || shortToken.user_id);
-    if (!profileResponse.ok || !externalId) {
-      console.error("Instagram profile lookup failed:", profileResponse.status);
-      return res.status(502).send("Could not retrieve the Instagram professional account.");
+    const pagesUrl = new URL(FACEBOOK_GRAPH_URL + "/me/accounts");
+    pagesUrl.searchParams.set("fields", "id,name,access_token,instagram_business_account{id,username}");
+    pagesUrl.searchParams.set("limit", "100");
+    pagesUrl.searchParams.set("access_token", longToken.access_token);
+    const pagesResponse = await fetch(pagesUrl.toString());
+    const pagesResult = await pagesResponse.json();
+    if (!pagesResponse.ok) {
+      console.error("Instagram linked Page lookup failed:", pagesResult.error?.message || pagesResult.error?.code);
+      return res.status(502).send("Could not retrieve Facebook Pages and linked Instagram professional accounts.");
     }
 
-    const { data: account, error: accountError } = await supabase
-      .from("platform_accounts")
-      .upsert({
-        platform: "instagram",
-        external_account_id: externalId,
-        username: profile.username || externalId,
-        display_name: profile.username || externalId,
-        account_type: profile.account_type || "professional",
-        connected_at: new Date().toISOString(),
-        is_active: true,
-        updated_at: new Date().toISOString()
-      }, { onConflict: "platform,external_account_id" })
-      .select("id")
-      .single();
-    if (accountError || !account) throw new Error("Could not save Instagram account.");
+    const linkedAccounts = (pagesResult.data || [])
+      .filter(page => page.instagram_business_account?.id)
+      .map(page => ({
+        instagram: page.instagram_business_account,
+        pageName: page.name || String(page.id)
+      }));
 
-    const expiresAt = Date.now() + Number(longToken.expires_in) * 1000;
-    await tokenStore.save({
-      platformAccountId: account.id,
-      accessToken: longToken.access_token,
-      refreshToken: longToken.access_token,
-      expiresAt,
-      scopes: "instagram_business_basic"
-    });
+    if (!linkedAccounts.length) {
+      return res.status(400).send("No Instagram professional account linked to a Facebook Page was found. Link an Instagram Business or Creator account to a Facebook Page and try again.");
+    }
+
+    let savedCount = 0;
+    const expiresAt = longToken.expires_in
+      ? Date.now() + Number(longToken.expires_in) * 1000
+      : null;
+
+    for (const linked of linkedAccounts) {
+      const instagram = linked.instagram;
+      const externalId = String(instagram.id);
+      const { data: account, error: accountError } = await supabase
+        .from("platform_accounts")
+        .upsert({
+          platform: "instagram",
+          external_account_id: externalId,
+          username: instagram.username || externalId,
+          display_name: instagram.username || linked.pageName,
+          account_type: "professional",
+          connected_at: new Date().toISOString(),
+          is_active: true,
+          updated_at: new Date().toISOString()
+        }, { onConflict: "platform,external_account_id" })
+        .select("id")
+        .single();
+      if (accountError || !account) throw new Error("Could not save linked Instagram professional account.");
+
+      await tokenStore.save({
+        platformAccountId: account.id,
+        accessToken: longToken.access_token,
+        refreshToken: null,
+        expiresAt,
+        scopes: "instagram_basic,instagram_manage_insights,pages_show_list,pages_read_engagement"
+      });
+      savedCount += 1;
+    }
 
     return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=instagram");
   } catch (err) {
-    console.error("Instagram OAuth callback failed:", err.message);
+    console.error("Instagram Facebook Login callback failed:", err.message);
     return res.status(500).send("Instagram authorization failed. Check backend logs.");
   }
 });
@@ -739,8 +740,8 @@ app.get("/sync-instagram", async (req, res) => {
       let after = null;
       let pageCount = 0;
       do {
-        const url = new URL("https://graph.instagram.com/me/media");
-        url.searchParams.set("fields", "id,caption,media_type,permalink,thumbnail_url,timestamp,like_count,comments_count");
+        const url = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/media");
+        url.searchParams.set("fields", "id,caption,media_type,media_product_type,permalink,thumbnail_url,timestamp,like_count,comments_count,total_views_count,saved_count,shares_count,total_like_count,total_comments_count");
         url.searchParams.set("limit", "50");
         url.searchParams.set("access_token", accessToken);
         if (after) url.searchParams.set("after", after);
@@ -758,9 +759,11 @@ app.get("/sync-instagram", async (req, res) => {
           thumbnail_url: media.thumbnail_url || null,
           platform_metadata: {
             media_type: media.media_type || null,
-            views: Number(media.view_count || 0),
-            likes: Number(media.like_count || 0),
-            comments: Number(media.comments_count || 0)
+            views: Number(media.total_views_count || 0),
+            likes: Number(media.total_like_count ?? media.like_count ?? 0),
+            comments: Number(media.total_comments_count ?? media.comments_count ?? 0),
+            saves: Number(media.saved_count || 0),
+            shares: Number(media.shares_count || 0)
           }
         }));
         if (rows.length) {
@@ -778,7 +781,7 @@ app.get("/sync-instagram", async (req, res) => {
               likes: row.platform_metadata.likes,
               comments: row.platform_metadata.comments,
               shares: 0,
-              metrics_extra: { platform: "instagram", media_type: row.platform_metadata.media_type }
+              metrics_extra: { platform: "instagram", media_type: row.platform_metadata.media_type, saves: row.platform_metadata.saves, shares: row.platform_metadata.shares }
             };
           });
           const { error: historyError } = await supabase.from("social_stats_history").insert(history);
