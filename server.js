@@ -85,6 +85,36 @@ const tiktokTokenProvider = tokenStore
     })
   : null;
 
+const YOUTUBE_CLIENT_ID = process.env.YOUTUBE_CLIENT_ID;
+const YOUTUBE_CLIENT_SECRET = process.env.YOUTUBE_CLIENT_SECRET;
+const YOUTUBE_REDIRECT_URI = process.env.YOUTUBE_REDIRECT_URI;
+const pendingYouTubeStates = new Map();
+
+const youtubeTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async ({ refreshToken }) => {
+        const body = new URLSearchParams({
+          client_id: YOUTUBE_CLIENT_ID,
+          client_secret: YOUTUBE_CLIENT_SECRET,
+          grant_type: "refresh_token",
+          refresh_token: refreshToken
+        });
+        const response = await fetch("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body
+        });
+        const result = await response.json();
+        if (!response.ok || !result.access_token) {
+          console.error("YouTube token refresh failed:", response.status);
+          throw new Error("YouTube token refresh failed. Reconnect this account.");
+        }
+        return result;
+      }
+    })
+  : null;
+
 const pendingStates = new Map();
 
 async function resolveTikTokAccountId(requestedAccountId = null) {
@@ -416,6 +446,257 @@ app.get("/auth/callback", async (req, res) => {
     res.status(500).send("Authorization failed. Check Render logs.");
   }
 });
+app.get("/oauth/youtube", (req, res) => {
+  if (!YOUTUBE_CLIENT_ID || !YOUTUBE_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("YouTube OAuth is not configured on the backend.");
+  }
+
+  const stateValue = crypto.randomBytes(32).toString("hex");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  pendingYouTubeStates.set(stateValue, Date.now());
+
+  for (const [key, createdAt] of pendingYouTubeStates) {
+    if (Date.now() - createdAt > 10 * 60 * 1000) pendingYouTubeStates.delete(key);
+  }
+
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.searchParams.set("client_id", YOUTUBE_CLIENT_ID);
+  url.searchParams.set("redirect_uri", YOUTUBE_REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "https://www.googleapis.com/auth/youtube.readonly");
+  url.searchParams.set("access_type", "offline");
+  url.searchParams.set("prompt", "consent");
+  url.searchParams.set("include_granted_scopes", "true");
+  url.searchParams.set("state", stateValue + "." + signature);
+  return res.redirect(url.toString());
+});
+
+app.get("/auth/youtube/callback", async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  if (error) return res.status(400).send("YouTube authorization failed: " + String(error_description || error));
+  if (typeof code !== "string" || typeof state !== "string") {
+    return res.status(400).send("Missing YouTube authorization response.");
+  }
+  if (!YOUTUBE_CLIENT_ID || !YOUTUBE_CLIENT_SECRET || !YOUTUBE_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("YouTube OAuth backend configuration is incomplete.");
+  }
+
+  const separator = state.lastIndexOf(".");
+  const stateValue = state.slice(0, separator);
+  const suppliedSignature = state.slice(separator + 1);
+  const createdAt = pendingYouTubeStates.get(stateValue);
+  if (separator < 1 || !createdAt || Date.now() - createdAt > 10 * 60 * 1000) {
+    pendingYouTubeStates.delete(stateValue);
+    return res.status(400).send("YouTube OAuth state expired. Please try again.");
+  }
+
+  const expectedSignature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  const supplied = Buffer.from(suppliedSignature);
+  const expected = Buffer.from(expectedSignature);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    pendingYouTubeStates.delete(stateValue);
+    return res.status(400).send("YouTube OAuth state validation failed.");
+  }
+  pendingYouTubeStates.delete(stateValue);
+
+  try {
+    const body = new URLSearchParams({
+      code,
+      client_id: YOUTUBE_CLIENT_ID,
+      client_secret: YOUTUBE_CLIENT_SECRET,
+      redirect_uri: YOUTUBE_REDIRECT_URI,
+      grant_type: "authorization_code"
+    });
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body
+    });
+    const tokens = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokens.access_token) {
+      console.error("YouTube code exchange failed:", tokenResponse.status);
+      return res.status(502).send("Could not exchange the YouTube authorization code.");
+    }
+
+    const channelResponse = await fetch(
+      "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&mine=true",
+      { headers: { Authorization: "Bearer " + tokens.access_token } }
+    );
+    const channelData = await channelResponse.json();
+    const channel = channelData.items?.[0];
+    if (!channelResponse.ok || !channel?.id) {
+      console.error("YouTube channel lookup failed:", channelData.error?.message || channelResponse.status);
+      return res.status(502).send("Could not retrieve the authorized YouTube channel.");
+    }
+
+    const { data: account, error: accountError } = await supabase
+      .from("platform_accounts")
+      .upsert({
+        platform: "youtube",
+        external_account_id: channel.id,
+        username: channel.snippet?.customUrl || channel.id,
+        display_name: channel.snippet?.title || channel.id,
+        avatar_url: channel.snippet?.thumbnails?.default?.url || null,
+        account_type: "channel",
+        connected_at: new Date().toISOString(),
+        is_active: true,
+        updated_at: new Date().toISOString()
+      }, { onConflict: "platform,external_account_id" })
+      .select("id")
+      .single();
+
+    if (accountError || !account) {
+      console.error("YouTube account save failed:", accountError?.code);
+      return res.status(500).send("Could not save the YouTube channel.");
+    }
+
+    await tokenStore.save({
+      platformAccountId: account.id,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      expiresAt: tokens.expires_in ? Date.now() + Number(tokens.expires_in) * 1000 : null,
+      scopes: tokens.scope || "https://www.googleapis.com/auth/youtube.readonly"
+    });
+
+    await supabase.from("platform_stats_history").insert({
+      platform_account_id: account.id,
+      followers: Number(channel.statistics?.subscriberCount || 0),
+      total_views: Number(channel.statistics?.viewCount || 0),
+      metrics_extra: { video_count: Number(channel.statistics?.videoCount || 0) }
+    });
+
+    return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=youtube");
+  } catch (err) {
+    console.error("YouTube OAuth callback failed:", err.message);
+    return res.status(500).send("YouTube authorization failed. Check backend logs.");
+  }
+});
+
+app.get("/sync-youtube", async (req, res) => {
+  if (!supabase || !youtubeTokenProvider) {
+    return res.status(503).json({ success: false, error: "YouTube integration is not configured." });
+  }
+
+  try {
+    const accountIdValue = req.query.account_id;
+    let accountQuery = supabase.from("platform_accounts")
+      .select("id, external_account_id")
+      .eq("platform", "youtube")
+      .eq("is_active", true);
+    if (accountIdValue !== undefined) {
+      const accountId = Number(accountIdValue);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    if (!accounts?.length) return res.status(404).json({ success: false, error: "No connected YouTube channel found." });
+
+    let totalSynced = 0;
+    for (const account of accounts) {
+      const accessToken = await youtubeTokenProvider.getAccessToken(account.id);
+      const channelResponse = await fetch(
+        "https://www.googleapis.com/youtube/v3/channels?part=contentDetails,statistics&mine=true",
+        { headers: { Authorization: "Bearer " + accessToken } }
+      );
+      const channelData = await channelResponse.json();
+      const channel = channelData.items?.find(item => item.id === account.external_account_id);
+      const uploadsPlaylistId = channel?.contentDetails?.relatedPlaylists?.uploads;
+      if (!channelResponse.ok || !uploadsPlaylistId) {
+        throw new Error("Could not retrieve the uploads playlist for YouTube account " + account.id);
+      }
+
+      let pageToken = null;
+      let pageCount = 0;
+      const videoIds = [];
+      do {
+        const params = new URLSearchParams({
+          part: "contentDetails",
+          playlistId: uploadsPlaylistId,
+          maxResults: "50"
+        });
+        if (pageToken) params.set("pageToken", pageToken);
+        const playlistResponse = await fetch(
+          "https://www.googleapis.com/youtube/v3/playlistItems?" + params.toString(),
+          { headers: { Authorization: "Bearer " + accessToken } }
+        );
+        const playlistData = await playlistResponse.json();
+        if (!playlistResponse.ok) throw new Error("YouTube playlist request failed.");
+        videoIds.push(...(playlistData.items || []).map(item => item.contentDetails?.videoId).filter(Boolean));
+        pageToken = playlistData.nextPageToken || null;
+        pageCount += 1;
+      } while (pageToken && pageCount < 100);
+
+      for (let offset = 0; offset < videoIds.length; offset += 50) {
+        const batch = videoIds.slice(offset, offset + 50);
+        if (!batch.length) continue;
+        const params = new URLSearchParams({
+          part: "snippet,contentDetails,statistics",
+          id: batch.join(",")
+        });
+        const videosResponse = await fetch(
+          "https://www.googleapis.com/youtube/v3/videos?" + params.toString(),
+          { headers: { Authorization: "Bearer " + accessToken } }
+        );
+        const videosData = await videosResponse.json();
+        if (!videosResponse.ok) throw new Error("YouTube video statistics request failed.");
+
+        const rows = (videosData.items || []).map(video => {
+          const durationMatch = String(video.contentDetails?.duration || "").match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+          const duration = durationMatch
+            ? Number(durationMatch[1] || 0) * 3600 + Number(durationMatch[2] || 0) * 60 + Number(durationMatch[3] || 0)
+            : null;
+          return {
+            platform_account_id: account.id,
+            platform_video_id: video.id,
+            title: video.snippet?.title || null,
+            description: video.snippet?.description || null,
+            created_at: video.snippet?.publishedAt || null,
+            duration,
+            permalink: "https://www.youtube.com/watch?v=" + video.id,
+            thumbnail_url: video.snippet?.thumbnails?.high?.url || video.snippet?.thumbnails?.default?.url || null,
+            platform_metadata: {
+              views: Number(video.statistics?.viewCount || 0),
+              likes: Number(video.statistics?.likeCount || 0),
+              comments: Number(video.statistics?.commentCount || 0)
+            }
+          };
+        });
+
+        if (!rows.length) continue;
+        const { data: saved, error: saveError } = await supabase
+          .from("social_videos")
+          .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
+          .select("id, platform_video_id");
+        if (saveError || !saved) throw new Error("Could not save YouTube videos.");
+
+        const rowById = new Map(rows.map(row => [row.platform_video_id, row]));
+        const historyRows = saved.map(video => {
+          const row = rowById.get(video.platform_video_id);
+          return {
+            social_video_id: video.id,
+            views: row.platform_metadata.views,
+            likes: row.platform_metadata.likes,
+            comments: row.platform_metadata.comments,
+            shares: 0,
+            metrics_extra: { platform: "youtube" }
+          };
+        });
+        const { error: historyError } = await supabase.from("social_stats_history").insert(historyRows);
+        if (historyError) throw new Error("Could not save YouTube video statistics.");
+        totalSynced += saved.length;
+      }
+    }
+
+    return res.json({ success: true, synced: totalSynced, accounts: accounts.length });
+  } catch (err) {
+    console.error("YouTube sync failed:", err.message);
+    return res.status(500).json({ success: false, error: "YouTube synchronization failed." });
+  }
+});
+
 app.get("/platform-health", async (req, res) => {
   if (!supabase) {
     return res.status(500).json({
