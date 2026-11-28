@@ -431,7 +431,7 @@ app.get("/auth/callback", async (req, res) => {
     await tokenStore.save({
       platformAccountId: account.id,
       accessToken: result.access_token,
-      refreshToken: result.refresh_token || null,
+      refreshToken: result.refresh_token,
       expiresAt,
       scopes: result.scope || null
     });
