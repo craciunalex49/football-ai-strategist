@@ -24,11 +24,13 @@ The multi-platform work is isolated on `feature/multi-platform-backend`. The pro
 - `social_analytics`: normalized analytics output.
 - `platform_stats_history`: account-level follower and view snapshots.
 
-The original TikTok tables remain in place for backward compatibility while the migration proceeds.
+The original TikTok tables remain in place for backward compatibility while the migration proceeds. The unified schema is versioned in `supabase/migrations/20261128_multi_platform_schema.sql`.
 
 ## Backend endpoints
 
 - `GET /platform-health`: check availability of all six unified Supabase tables.
+- `GET /oauth/youtube` and `GET /auth/youtube/callback`: YouTube read-only OAuth.
+- `GET /sync-youtube`: import uploaded YouTube videos and their available statistics.
 - `GET /platform-accounts`: list connected platform accounts (no tokens returned).
 - `GET /platform-overview`: aggregate connected accounts, videos and latest saved metrics.
 - `GET /platform-videos?platform=tiktok`: list normalized videos and their latest saved metrics.
@@ -37,7 +39,7 @@ The original TikTok tables remain in place for backward compatibility while the 
 - `GET /videos`: retrieve TikTok videos for the most recently connected account (or `?account_id=<id>`).
 - `GET /sync-videos`: sync TikTok videos for the most recently connected account (or `?account_id=<id>`).
 
-The dashboard includes a unified overview, platform navigation and a TikTok account selector. Instagram, Facebook and YouTube data ingestion is not enabled yet; those platforms require their own developer app credentials, OAuth configuration, approved API permissions and platform-specific sync implementations. The dashboard intentionally does not display fabricated data.
+The dashboard includes a unified overview, platform navigation and a TikTok account selector. YouTube OAuth and video/statistics sync are implemented but require Google Cloud credentials before live testing. Instagram and Facebook data ingestion still require Meta app credentials, OAuth configuration, approved API permissions and platform-specific sync implementations. The dashboard intentionally does not display fabricated data.
 
 ## Required backend environment variables
 
@@ -47,6 +49,9 @@ Existing deployment variables remain required as applicable:
 - `SUPABASE_SECRET_KEY`
 - `TOKEN_ENCRYPTION_KEY` — exactly 64 hexadecimal characters (32 bytes).
 - TikTok OAuth variables: `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REDIRECT_URI`, `SESSION_SECRET`.
+- YouTube OAuth variables: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI`.
+
+For YouTube, enable YouTube Data API v3 in Google Cloud, create a Web application OAuth client, and register the exact callback URI `https://football-ai-strategist-api.onrender.com/auth/youtube/callback`. The requested scope is read-only. Add the same redirect URI to the OAuth client configuration.
 
 Keep all secrets on the backend host. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
 
