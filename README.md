@@ -41,7 +41,7 @@ The original TikTok tables remain in place for backward compatibility while the 
 - `GET /videos`: retrieve TikTok videos for the most recently connected account (or `?account_id=<id>`).
 - `GET /sync-videos`: sync TikTok videos for the most recently connected account (or `?account_id=<id>`).
 
-The dashboard includes a unified overview, platform navigation and a TikTok account selector. YouTube OAuth and video/statistics sync are implemented but require Google Cloud credentials before live testing. Instagram professional-account OAuth and media sync are implemented but require Meta/Instagram app credentials and a Business or Creator account. Facebook Page integration still requires Meta app credentials, approved permissions and its own sync implementation. The dashboard intentionally does not display fabricated data.
+The dashboard includes a unified overview, platform navigation and a TikTok account selector. YouTube OAuth and video/statistics sync are implemented but require Google Cloud credentials before live testing. Instagram professional-account OAuth and media sync are implemented but require Meta/Instagram app credentials and a Business or Creator account. Facebook Page integration still requires Meta app credentials, approved permissions and its own sync implementation. Instagram Login is limited to professional Business/Creator accounts. The current basic permission requests media metadata and available likes/comments; some metrics such as views are not returned for every media type or login path, so missing values remain zero/empty rather than being estimated. The dashboard intentionally does not display fabricated data.
 
 ## Required backend environment variables
 
@@ -58,7 +58,7 @@ For Instagram, configure the Instagram API with Instagram Login product and regi
 
 For YouTube, enable YouTube Data API v3 in Google Cloud, create a Web application OAuth client, and register the exact callback URI `https://football-ai-strategist-api.onrender.com/auth/youtube/callback`. The requested scope is read-only. Add the same redirect URI to the OAuth client configuration.
 
-Keep all secrets on the backend host. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
+Use `.env.example` as the environment-variable checklist. Keep all secrets on the backend host. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
 
 ## Tests
 
