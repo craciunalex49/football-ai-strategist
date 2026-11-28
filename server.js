@@ -547,6 +547,62 @@ app.get("/sync-videos", async (req, res) => {
           });
         }
 
+        const socialRows = rows.map((row) => ({
+          platform_account_id: accountId,
+          platform_video_id: row.video_id,
+          title: row.title,
+          description: row.description,
+          created_at: row.create_time,
+          duration: row.duration,
+          permalink: row.share_url,
+          thumbnail_url: row.cover_image_url,
+          platform_metadata: {}
+        }));
+
+        const { data: savedSocialVideos, error: socialVideoError } = await supabase
+          .from("social_videos")
+          .upsert(socialRows, {
+            onConflict: "platform_account_id,platform_video_id"
+          })
+          .select("id, platform_video_id");
+
+        if (socialVideoError || !savedSocialVideos) {
+          console.error("Could not save unified TikTok videos:", socialVideoError?.code);
+          return res.status(500).json({
+            error: "TikTok videos were saved to the legacy tables, but not to the unified tables.",
+            code: socialVideoError?.code || null,
+            synced,
+            pages
+          });
+        }
+
+        const statsByVideoId = new Map(rows.map(row => [row.video_id, row]));
+        const socialHistoryRows = savedSocialVideos.map((video) => {
+          const row = statsByVideoId.get(video.platform_video_id);
+          return {
+            social_video_id: video.id,
+            recorded_at: new Date().toISOString(),
+            views: row.view_count,
+            likes: row.like_count,
+            comments: row.comment_count,
+            shares: row.share_count
+          };
+        });
+
+        const { error: socialHistoryError } = await supabase
+          .from("social_stats_history")
+          .insert(socialHistoryRows);
+
+        if (socialHistoryError) {
+          console.error("Could not save unified TikTok stats:", socialHistoryError.code);
+          return res.status(500).json({
+            error: "TikTok videos were saved, but unified statistics history could not be saved.",
+            code: socialHistoryError.code,
+            synced,
+            pages
+          });
+        }
+
         synced += rows.length;
       }
 
