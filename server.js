@@ -4,6 +4,7 @@ const { createClient } = require("@supabase/supabase-js");
 const { encryptToken, decryptToken } = require("./lib/token-crypto");
 const { createPlatformTokenStore } = require("./lib/platform-token-store");
 const { createTikTokTokenProvider } = require("./lib/tiktok-token-provider");
+const { fetchAllRows } = require("./lib/supabase-pagination");
 
 
 const app = express();
@@ -462,12 +463,13 @@ app.get("/platform-accounts", async (req, res) => {
   }
 
   try {
-    const { data, error } = await supabase
-      .from("platform_accounts")
-      .select("id, platform, external_account_id, username, display_name, avatar_url, account_type, connected_at, is_active")
-      .order("connected_at", { ascending: false });
-
-    if (error) throw error;
+    const data = await fetchAllRows((start, end) =>
+      supabase
+        .from("platform_accounts")
+        .select("id, platform, external_account_id, username, display_name, avatar_url, account_type, connected_at, is_active")
+        .order("connected_at", { ascending: false })
+        .range(start, end)
+    );
 
     return res.json({
       success: true,
@@ -514,24 +516,25 @@ app.get("/platform-overview", async (req, res) => {
       });
     }
 
-    const { data: videos, error: videosError } = await supabase
-      .from("social_videos")
-      .select("id, platform_account_id, platform_video_id, title, description, created_at, permalink, thumbnail_url")
-      .in("platform_account_id", accountIds);
-
-    if (videosError) throw videosError;
+    const videos = await fetchAllRows((start, end) =>
+      supabase
+        .from("social_videos")
+        .select("id, platform_account_id, platform_video_id, title, description, created_at, permalink, thumbnail_url")
+        .in("platform_account_id", accountIds)
+        .range(start, end)
+    );
 
     const videoIds = (videos || []).map(video => video.id);
     let history = [];
     if (videoIds.length > 0) {
-      const { data, error } = await supabase
-        .from("social_stats_history")
-        .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves")
-        .in("social_video_id", videoIds)
-        .order("recorded_at", { ascending: false });
-
-      if (error) throw error;
-      history = data || [];
+      history = await fetchAllRows((start, end) =>
+        supabase
+          .from("social_stats_history")
+          .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves")
+          .in("social_video_id", videoIds)
+          .order("recorded_at", { ascending: false })
+          .range(start, end)
+      );
     }
 
     const latestByVideo = new Map();
@@ -619,25 +622,26 @@ app.get("/platform-videos", async (req, res) => {
       return res.json({ success: true, platform, videos: [] });
     }
 
-    const { data: videos, error: videosError } = await supabase
-      .from("social_videos")
-      .select("*")
-      .in("platform_account_id", accountIds)
-      .order("created_at", { ascending: false });
-
-    if (videosError) throw videosError;
+    const videos = await fetchAllRows((start, end) =>
+      supabase
+        .from("social_videos")
+        .select("*")
+        .in("platform_account_id", accountIds)
+        .order("created_at", { ascending: false })
+        .range(start, end)
+    );
 
     const videoIds = (videos || []).map(video => video.id);
     let history = [];
     if (videoIds.length > 0) {
-      const { data, error } = await supabase
-        .from("social_stats_history")
-        .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves, metrics_extra")
-        .in("social_video_id", videoIds)
-        .order("recorded_at", { ascending: false });
-
-      if (error) throw error;
-      history = data || [];
+      history = await fetchAllRows((start, end) =>
+        supabase
+          .from("social_stats_history")
+          .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves, metrics_extra")
+          .in("social_video_id", videoIds)
+          .order("recorded_at", { ascending: false })
+          .range(start, end)
+      );
     }
 
     const latestByVideo = new Map();
