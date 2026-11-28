@@ -85,6 +85,33 @@ const tiktokTokenProvider = tokenStore
     })
   : null;
 
+const INSTAGRAM_CLIENT_ID = process.env.INSTAGRAM_CLIENT_ID;
+const INSTAGRAM_CLIENT_SECRET = process.env.INSTAGRAM_CLIENT_SECRET;
+const INSTAGRAM_REDIRECT_URI = process.env.INSTAGRAM_REDIRECT_URI;
+const pendingInstagramStates = new Map();
+
+const instagramTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async ({ refreshToken }) => {
+        const url = new URL("https://graph.instagram.com/refresh_access_token");
+        url.searchParams.set("grant_type", "ig_refresh_token");
+        url.searchParams.set("access_token", refreshToken);
+        const response = await fetch(url.toString());
+        const result = await response.json();
+        if (!response.ok || !result.access_token || !result.expires_in) {
+          console.error("Instagram token refresh failed:", response.status);
+          throw new Error("Instagram token refresh failed. Reconnect this account.");
+        }
+        return {
+          access_token: result.access_token,
+          refresh_token: result.access_token,
+          expires_in: result.expires_in
+        };
+      }
+    })
+  : null;
+
 const YOUTUBE_CLIENT_ID = process.env.YOUTUBE_CLIENT_ID;
 const YOUTUBE_CLIENT_SECRET = process.env.YOUTUBE_CLIENT_SECRET;
 const YOUTUBE_REDIRECT_URI = process.env.YOUTUBE_REDIRECT_URI;
@@ -446,6 +473,209 @@ app.get("/auth/callback", async (req, res) => {
     res.status(500).send("Authorization failed. Check Render logs.");
   }
 });
+app.get("/oauth/instagram", (req, res) => {
+  if (!INSTAGRAM_CLIENT_ID || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("Instagram OAuth is not configured on the backend.");
+  }
+  const stateValue = crypto.randomBytes(32).toString("hex");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  pendingInstagramStates.set(stateValue, Date.now());
+  for (const [key, createdAt] of pendingInstagramStates) {
+    if (Date.now() - createdAt > 10 * 60 * 1000) pendingInstagramStates.delete(key);
+  }
+
+  const url = new URL("https://www.instagram.com/oauth/authorize");
+  url.searchParams.set("client_id", INSTAGRAM_CLIENT_ID);
+  url.searchParams.set("redirect_uri", INSTAGRAM_REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "instagram_business_basic");
+  url.searchParams.set("state", stateValue + "." + signature);
+  return res.redirect(url.toString());
+});
+
+app.get("/auth/instagram/callback", async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  if (error) return res.status(400).send("Instagram authorization failed: " + String(error_description || error));
+  if (typeof code !== "string" || typeof state !== "string") {
+    return res.status(400).send("Missing Instagram authorization response.");
+  }
+  if (!INSTAGRAM_CLIENT_ID || !INSTAGRAM_CLIENT_SECRET || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("Instagram OAuth backend configuration is incomplete.");
+  }
+
+  const separator = state.lastIndexOf(".");
+  const stateValue = state.slice(0, separator);
+  const suppliedSignature = state.slice(separator + 1);
+  const createdAt = pendingInstagramStates.get(stateValue);
+  if (separator < 1 || !createdAt || Date.now() - createdAt > 10 * 60 * 1000) {
+    pendingInstagramStates.delete(stateValue);
+    return res.status(400).send("Instagram OAuth state expired. Please try again.");
+  }
+  const expectedSignature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  const supplied = Buffer.from(suppliedSignature);
+  const expected = Buffer.from(expectedSignature);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    pendingInstagramStates.delete(stateValue);
+    return res.status(400).send("Instagram OAuth state validation failed.");
+  }
+  pendingInstagramStates.delete(stateValue);
+
+  try {
+    const body = new URLSearchParams({
+      client_id: INSTAGRAM_CLIENT_ID,
+      client_secret: INSTAGRAM_CLIENT_SECRET,
+      grant_type: "authorization_code",
+      redirect_uri: INSTAGRAM_REDIRECT_URI,
+      code
+    });
+    const shortResponse = await fetch("https://api.instagram.com/oauth/access_token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body
+    });
+    const shortToken = await shortResponse.json();
+    if (!shortResponse.ok || !shortToken.access_token || !shortToken.user_id) {
+      console.error("Instagram code exchange failed:", shortResponse.status);
+      return res.status(502).send("Could not exchange the Instagram authorization code.");
+    }
+
+    const exchangeUrl = new URL("https://graph.instagram.com/access_token");
+    exchangeUrl.searchParams.set("grant_type", "ig_exchange_token");
+    exchangeUrl.searchParams.set("client_secret", INSTAGRAM_CLIENT_SECRET);
+    exchangeUrl.searchParams.set("access_token", shortToken.access_token);
+    const longResponse = await fetch(exchangeUrl.toString());
+    const longToken = await longResponse.json();
+    if (!longResponse.ok || !longToken.access_token || !longToken.expires_in) {
+      console.error("Instagram long-lived token exchange failed:", longResponse.status);
+      return res.status(502).send("Could not obtain a long-lived Instagram token.");
+    }
+
+    const profileUrl = new URL("https://graph.instagram.com/me");
+    profileUrl.searchParams.set("fields", "user_id,username,account_type,media_count");
+    profileUrl.searchParams.set("access_token", longToken.access_token);
+    const profileResponse = await fetch(profileUrl.toString());
+    const profile = await profileResponse.json();
+    const externalId = String(profile.user_id || profile.id || shortToken.user_id);
+    if (!profileResponse.ok || !externalId) {
+      console.error("Instagram profile lookup failed:", profileResponse.status);
+      return res.status(502).send("Could not retrieve the Instagram professional account.");
+    }
+
+    const { data: account, error: accountError } = await supabase
+      .from("platform_accounts")
+      .upsert({
+        platform: "instagram",
+        external_account_id: externalId,
+        username: profile.username || externalId,
+        display_name: profile.username || externalId,
+        account_type: profile.account_type || "professional",
+        connected_at: new Date().toISOString(),
+        is_active: true,
+        updated_at: new Date().toISOString()
+      }, { onConflict: "platform,external_account_id" })
+      .select("id")
+      .single();
+    if (accountError || !account) throw new Error("Could not save Instagram account.");
+
+    const expiresAt = Date.now() + Number(longToken.expires_in) * 1000;
+    await tokenStore.save({
+      platformAccountId: account.id,
+      accessToken: longToken.access_token,
+      refreshToken: longToken.access_token,
+      expiresAt,
+      scopes: "instagram_business_basic"
+    });
+
+    return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=instagram");
+  } catch (err) {
+    console.error("Instagram OAuth callback failed:", err.message);
+    return res.status(500).send("Instagram authorization failed. Check backend logs.");
+  }
+});
+
+app.get("/sync-instagram", async (req, res) => {
+  if (!supabase || !instagramTokenProvider) {
+    return res.status(503).json({ success: false, error: "Instagram integration is not configured." });
+  }
+  try {
+    let accountQuery = supabase.from("platform_accounts")
+      .select("id, external_account_id")
+      .eq("platform", "instagram")
+      .eq("is_active", true);
+    if (req.query.account_id !== undefined) {
+      const accountId = Number(req.query.account_id);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    if (!accounts?.length) return res.status(404).json({ success: false, error: "No connected Instagram professional account found." });
+
+    let totalSynced = 0;
+    for (const account of accounts) {
+      const accessToken = await instagramTokenProvider.getAccessToken(account.id);
+      let after = null;
+      let pageCount = 0;
+      do {
+        const url = new URL("https://graph.instagram.com/me/media");
+        url.searchParams.set("fields", "id,caption,media_type,permalink,thumbnail_url,timestamp,like_count,comments_count,view_count");
+        url.searchParams.set("limit", "50");
+        url.searchParams.set("access_token", accessToken);
+        if (after) url.searchParams.set("after", after);
+        const response = await fetch(url.toString());
+        const result = await response.json();
+        if (!response.ok) throw new Error("Instagram media request failed.");
+
+        const rows = (result.data || []).map(media => ({
+          platform_account_id: account.id,
+          platform_video_id: media.id,
+          title: (media.caption || "").slice(0, 250) || media.media_type || "Instagram media",
+          description: media.caption || null,
+          created_at: media.timestamp || null,
+          permalink: media.permalink || null,
+          thumbnail_url: media.thumbnail_url || null,
+          platform_metadata: {
+            media_type: media.media_type || null,
+            views: Number(media.view_count || 0),
+            likes: Number(media.like_count || 0),
+            comments: Number(media.comments_count || 0)
+          }
+        }));
+        if (rows.length) {
+          const { data: saved, error: saveError } = await supabase
+            .from("social_videos")
+            .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
+            .select("id, platform_video_id");
+          if (saveError || !saved) throw new Error("Could not save Instagram media.");
+          const byId = new Map(rows.map(row => [row.platform_video_id, row]));
+          const history = saved.map(item => {
+            const row = byId.get(item.platform_video_id);
+            return {
+              social_video_id: item.id,
+              views: row.platform_metadata.views,
+              likes: row.platform_metadata.likes,
+              comments: row.platform_metadata.comments,
+              shares: 0,
+              metrics_extra: { platform: "instagram", media_type: row.platform_metadata.media_type }
+            };
+          });
+          const { error: historyError } = await supabase.from("social_stats_history").insert(history);
+          if (historyError) throw new Error("Could not save Instagram statistics.");
+          totalSynced += saved.length;
+        }
+        after = result.paging?.cursors?.after || null;
+        pageCount += 1;
+      } while (after && pageCount < 100);
+    }
+    return res.json({ success: true, synced: totalSynced, accounts: accounts.length });
+  } catch (err) {
+    console.error("Instagram sync failed:", err.message);
+    return res.status(500).json({ success: false, error: "Instagram synchronization failed." });
+  }
+});
+
 app.get("/oauth/youtube", (req, res) => {
   if (!YOUTUBE_CLIENT_ID || !YOUTUBE_REDIRECT_URI || !SESSION_SECRET) {
     return res.status(503).send("YouTube OAuth is not configured on the backend.");
