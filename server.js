@@ -33,11 +33,21 @@ app.post("/auth/login", (req, res) => {
   if (req.headers.origin && req.headers.origin !== allowedOrigin) {
     return res.status(403).json({ success: false, error: "Origin not allowed." });
   }
+  const now = Date.now();
+  const clientKey = req.ip || req.socket.remoteAddress || "unknown";
+  const recentFailures = (loginFailures.get(clientKey) || []).filter(time => now - time < LOGIN_WINDOW_MS);
+  if (recentFailures.length >= LOGIN_MAX_ATTEMPTS) {
+    return res.status(429).json({ success: false, error: "Prea multe încercări. Încearcă din nou peste 15 minute." });
+  }
+
   const supplied = Buffer.from(String(req.body?.password || ""));
   const expected = Buffer.from(DASHBOARD_ACCESS_PASSWORD);
   if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    recentFailures.push(now);
+    loginFailures.set(clientKey, recentFailures);
     return res.status(401).json({ success: false, error: "Parolă incorectă." });
   }
+  loginFailures.delete(clientKey);
   res.setHeader("Set-Cookie",
     SESSION_COOKIE_NAME + "=" + encodeURIComponent(createDashboardSession()) +
     "; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=" + SESSION_DURATION_SECONDS
@@ -73,6 +83,9 @@ const TOKEN_ENCRYPTION_KEY = process.env.TOKEN_ENCRYPTION_KEY;
 const DASHBOARD_ACCESS_PASSWORD = process.env.DASHBOARD_ACCESS_PASSWORD;
 const SESSION_COOKIE_NAME = "fas_session";
 const SESSION_DURATION_SECONDS = 7 * 24 * 60 * 60;
+const loginFailures = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 5;
 
 function createDashboardSession() {
   const payload = Buffer.from(JSON.stringify({
