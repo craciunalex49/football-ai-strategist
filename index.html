@@ -84,6 +84,20 @@ input,select{padding:10px 11px;border:1px solid #2b405b;border-radius:10px;backg
 .ai-tag{font-size:11px;color:#9cc8ff;background:#132c49;border-radius:20px;padding:5px 8px;overflow-wrap:anywhere}
 @media(max-width:680px){.ai-grid{grid-template-columns:1fr}}
   
+
+.platform-nav{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.platform-tab{background:#102137;border:1px solid #294463;color:#bcd3ee}
+.platform-tab.active{background:linear-gradient(135deg,#3684ff,#1e63e9);color:white;border-color:#3684ff}
+.platform-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.platform-card{background:#0a1727;border:1px solid #243a56;border-radius:13px;padding:15px;min-width:0}
+.platform-card h3{margin:0 0 7px;font-size:14px}
+.platform-number{font-size:23px;font-weight:850;margin:7px 0}
+.platform-meta{font-size:11px;color:var(--muted);line-height:1.5}
+.platform-content{margin-top:15px}
+.account-list{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.account-chip{font-size:11px;padding:7px 10px;border:1px solid #294463;border-radius:30px;background:#102137;color:#c5d4e7}
+@media(max-width:680px){.platform-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
 footer{text-align:center;padding:24px;color:#6e829c;font-size:12px;border-top:1px solid #1b2b40}
 footer a{color:#81b7ff}
 @media(max-width:950px){.layout{grid-template-columns:1fr}}
@@ -99,6 +113,31 @@ footer a{color:#81b7ff}
   <a class="btn secondary" href="https://football-ai-strategist-api.onrender.com/oauth">↗ Conectează TikTok</a>
 </header>
 <main>
+  <section class="panel" id="multiPlatform">
+    <div class="panelhead">
+      <div>
+        <h2>🌐 Social Media Command Center</h2>
+        <div class="panelsub">Imagine de ansamblu pentru toate conturile conectate</div>
+      </div>
+      <button id="refreshPlatforms" class="secondary">↻ Actualizează</button>
+    </div>
+    <div class="platform-grid" id="platformOverview">
+      <div class="platform-card"><div class="empty">Se încarcă platformele…</div></div>
+    </div>
+    <div class="account-list" id="connectedAccounts"></div>
+    <div class="platform-nav" id="platformTabs">
+      <button class="platform-tab active" data-platform="overview">Overview</button>
+      <button class="platform-tab" data-platform="tiktok">TikTok</button>
+      <button class="platform-tab" data-platform="instagram">Instagram</button>
+      <button class="platform-tab" data-platform="facebook">Facebook</button>
+      <button class="platform-tab" data-platform="youtube">YouTube</button>
+    </div>
+    <div class="platform-content" id="platformContent">
+      <div class="empty">Selectează o platformă pentru a vedea conturile și videoclipurile.</div>
+    </div>
+    <div class="note">Conectarea și importul datelor pentru Instagram, Facebook și YouTube necesită configurarea aplicațiilor și permisiunilor oficiale ale fiecărei platforme. Nu afișăm date simulate.</div>
+  </section>
+
   <section class="hero">
     <div>
       <div class="eyebrow">CREATOR ANALYTICS</div>
@@ -223,6 +262,84 @@ async function req(path,options={}){
   if(!r.ok||d.success===false)throw new Error(d.error||d.message||"Cererea a eșuat ("+r.status+").");
   return d;
 }
+let activePlatformView="overview";
+
+const platformNames={tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"};
+const platformIcons={tiktok:"♪",instagram:"◎",facebook:"f",youtube:"▶"};
+async function loadPlatformOverview(){
+  const [overview,accountData]=await Promise.all([
+    req("/platform-overview"),
+    req("/platform-accounts")
+  ]);
+  const summary=overview.summary||{};
+  const box=$("platformOverview");
+  box.replaceChildren();
+  const cards=[
+    ["Conturi conectate",fmt(summary.connected_accounts||0),"În toate platformele"],
+    ["Videoclipuri",fmt(summary.total_videos||0),"În biblioteca unificată"],
+    ["Vizualizări",fmt(summary.total_views||0),"Ultimele statistici salvate"],
+    ["Aprecieri",fmt(summary.total_likes||0),"Cumulate din conturile conectate"]
+  ];
+  cards.forEach(([label,value,detail])=>{
+    const card=document.createElement("div");card.className="platform-card";
+    const title=document.createElement("div");title.className="label";title.textContent=label;
+    const number=document.createElement("div");number.className="platform-number";number.textContent=value;
+    const meta=document.createElement("div");meta.className="platform-meta";meta.textContent=detail;
+    card.append(title,number,meta);box.append(card);
+  });
+  const accounts=$("connectedAccounts");accounts.replaceChildren();
+  if(!(accountData.accounts||[]).length){
+    const empty=document.createElement("span");empty.className="platform-meta";empty.textContent="Niciun cont conectat în sistemul multi-platformă.";
+    accounts.append(empty);
+  }else{
+    accountData.accounts.forEach(account=>{
+      const chip=document.createElement("span");chip.className="account-chip";
+      chip.textContent=(platformIcons[account.platform]||"•")+" "+(account.display_name||account.username||account.external_account_id)+" · "+platformNames[account.platform];
+      accounts.append(chip);
+    });
+  }
+  renderPlatformView(activePlatformView,overview,accountData);
+}
+function renderPlatformView(platform,overview,accountData){
+  activePlatformView=platform;
+  document.querySelectorAll(".platform-tab").forEach(button=>{
+    button.classList.toggle("active",button.dataset.platform===platform);
+  });
+  const box=$("platformContent");box.replaceChildren();
+  if(platform==="overview"){
+    const by=overview.by_platform||{};
+    const entries=Object.keys(platformNames).map(key=>({
+      key,stats:by[key]||{accounts:0,videos:0,views:0,likes:0,comments:0,shares:0}
+    }));
+    entries.forEach(({key,stats})=>{
+      const card=document.createElement("div");card.className="platform-card";card.style.marginBottom="10px";
+      const title=document.createElement("h3");title.textContent=platformIcons[key]+" "+platformNames[key];
+      const detail=document.createElement("div");detail.className="platform-meta";
+      detail.textContent=stats.accounts+" conturi · "+stats.videos+" videoclipuri · "+fmt(stats.views)+" vizualizări · "+fmt(stats.likes)+" aprecieri";
+      card.append(title,detail);box.append(card);
+    });
+    return;
+  }
+  const platformAccounts=(accountData.accounts||[]).filter(a=>a.platform===platform);
+  const title=document.createElement("h3");title.textContent=platformNames[platform];
+  const info=document.createElement("p");info.className="platform-meta";
+  info.textContent=platformAccounts.length
+    ? "Conturi conectate: "+platformAccounts.length+". Datele sunt agregate în dashboardul general."
+    : "Nu există încă un cont "+platformNames[platform]+" conectat.";
+  box.append(title,info);
+  if(platform==="tiktok"){
+    const link=document.createElement("a");link.className="btn";link.href=API+"/oauth";link.textContent="Conectează un cont TikTok";
+    box.append(link);
+    const videoInfo=document.createElement("div");videoInfo.className="empty";
+    videoInfo.textContent="Clipurile TikTok și statisticile lor sunt afișate în dashboardul de mai jos și în overview.";
+    box.append(videoInfo);
+  }else{
+    const note=document.createElement("div");note.className="status";
+    note.textContent="Modulul de date este pregătit în baza de date, dar conectarea OAuth pentru "+platformNames[platform]+" nu este activată încă. Va fi activată după configurarea credențialelor și aprobarea permisiunilor API.";
+    box.append(note);
+  }
+}
+
 function renderStats(){
   const v=videos.reduce((s,x)=>s+views(x),0),l=videos.reduce((s,x)=>s+likes(x),0);
   const interactions=videos.reduce((s,x)=>s+likes(x)+comments(x)+shares(x),0);
@@ -596,9 +713,36 @@ $("refreshGrowth").addEventListener("click",async()=>{
   catch(e){status("Nu am putut actualiza istoricul: "+e.message,"error")}
   finally{busyState(false)}
 });
+$("refreshPlatforms").addEventListener("click",async()=>{
+  const button=$("refreshPlatforms");button.disabled=true;
+  try{await loadPlatformOverview();status("Datele platformelor au fost actualizate.","success")}
+  catch(error){status("Nu am putut actualiza overview-ul: "+error.message,"error")}
+  finally{button.disabled=false}
+});
+$("platformTabs").addEventListener("click",async event=>{
+  const button=event.target.closest("[data-platform]");
+  if(!button)return;
+  const platform=button.dataset.platform;
+  try{
+    if(platform==="overview"){
+      const data=await req("/platform-overview");
+      const accounts=await req("/platform-accounts");
+      renderPlatformView(platform,data,accounts);
+    }else{
+      const data=await req("/platform-videos?platform="+encodeURIComponent(platform));
+      const accounts=await req("/platform-accounts");
+      renderPlatformView(platform,{by_platform:{[platform]:{videos:data.videos.length}}},accounts);
+      if(platform!=="tiktok"&&data.videos.length===0){
+        const note=document.createElement("div");note.className="empty";
+        note.textContent="Nu există încă videoclipuri importate pentru "+platformNames[platform]+".";
+        $("platformContent").append(note);
+      }
+    }
+  }catch(error){status("Nu am putut încărca "+platformNames[platform]+": "+error.message,"error")}
+});
 $("search").addEventListener("input",renderVideos);
 $("sort").addEventListener("change",renderVideos);
-(async()=>{try{await loadVideos();await loadGrowth()}catch(e){status("Nu am putut încărca dashboardul: "+e.message+". Verifică backendul Render.","error")}})();
+(async()=>{try{await loadPlatformOverview();await loadVideos();await loadGrowth()}catch(e){status("Nu am putut încărca dashboardul: "+e.message+". Verifică backendul Render.","error")}})();
 </script>
 </body>
 </html>
