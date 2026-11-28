@@ -359,6 +359,27 @@ function renderPlatformView(platform,overview,accountData){
     ? "Conturi conectate: "+platformAccounts.length+". Datele sunt agregate în dashboardul general."
     : "Nu există încă un cont "+platformNames[platform]+" conectat.";
   box.append(info);
+  if(platform==="facebook"){
+    const controls=document.createElement("div");controls.className="actions";controls.style.margin="12px 0";
+    const connect=document.createElement("a");connect.className="btn";connect.href=API+"/oauth/facebook";connect.textContent="＋ Conectează Facebook Pages";
+    const sync=document.createElement("button");sync.className="secondary";sync.textContent="↻ Sincronizează Facebook";
+    sync.addEventListener("click",async()=>{
+      sync.disabled=true;
+      try{
+        const result=await req("/sync-facebook");
+        await loadPlatformOverview();
+        status("Facebook sincronizat: "+fmt(result.synced)+" videoclipuri.","success");
+      }catch(error){status("Sincronizarea Facebook a eșuat: "+error.message,"error")}
+      finally{sync.disabled=false}
+    });
+    controls.append(connect,sync);box.append(controls);
+    const note=document.createElement("div");note.className="status";
+    note.textContent=platformAccounts.length
+      ? "Pagină Facebook conectată. Poți importa videoclipurile și statisticile disponibile."
+      : "Necesită aplicație Meta cu Facebook Login, permisiuni pages_show_list și pages_read_engagement și acces la cel puțin o pagină.";
+    box.append(note);
+    return;
+  }
   if(platform==="instagram"){
     const controls=document.createElement("div");controls.className="actions";controls.style.margin="12px 0";
     const connect=document.createElement("a");connect.className="btn";connect.href=API+"/oauth/instagram";connect.textContent="＋ Conectează Instagram";
