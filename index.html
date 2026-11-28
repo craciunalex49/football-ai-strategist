@@ -114,6 +114,17 @@ footer a{color:#81b7ff}
   <div class="actions"><a class="btn secondary" href="https://football-ai-strategist-api.onrender.com/oauth">↗ Conectează TikTok</a><button id="logout" class="secondary" style="display:none">Ieșire</button></div>
 </header>
 <main>
+  <section class="panel" id="loginPanel" style="max-width:480px;margin:70px auto 40px;padding:28px">
+    <div class="eyebrow">ACCES SECURIZAT</div>
+    <h1 style="font-size:28px;margin:10px 0">Football AI Strategist</h1>
+    <p>Introdu parola dashboardului pentru a continua.</p>
+    <form id="loginForm" style="display:grid;gap:12px">
+      <label for="loginPassword" class="label">Parolă</label>
+      <input id="loginPassword" type="password" autocomplete="current-password" required placeholder="Parola dashboardului" style="width:100%">
+      <button id="loginButton" type="submit">Intră în dashboard</button>
+    </form>
+    <div id="loginStatus" class="status" role="status" style="margin:14px 0 0">Autentificarea este necesară.</div>
+  </section>
   <section class="panel" id="multiPlatform">
     <div class="panelhead">
       <div>
