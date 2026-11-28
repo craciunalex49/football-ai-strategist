@@ -359,6 +359,27 @@ function renderPlatformView(platform,overview,accountData){
     ? "Conturi conectate: "+platformAccounts.length+". Datele sunt agregate în dashboardul general."
     : "Nu există încă un cont "+platformNames[platform]+" conectat.";
   box.append(info);
+  if(platform==="youtube"){
+    const controls=document.createElement("div");controls.className="actions";controls.style.margin="12px 0";
+    const connect=document.createElement("a");connect.className="btn";connect.href=API+"/oauth/youtube";connect.textContent="＋ Conectează canal YouTube";
+    const sync=document.createElement("button");sync.className="secondary";sync.textContent="↻ Sincronizează YouTube";
+    sync.addEventListener("click",async()=>{
+      sync.disabled=true;
+      try{
+        const result=await req("/sync-youtube");
+        await loadPlatformOverview();
+        status("YouTube sincronizat: "+fmt(result.synced)+" videoclipuri.","success");
+      }catch(error){status("Sincronizarea YouTube a eșuat: "+error.message,"error")}
+      finally{sync.disabled=false}
+    });
+    controls.append(connect,sync);box.append(controls);
+    const note=document.createElement("div");note.className="status";
+    note.textContent=platformAccounts.length
+      ? "Canal conectat. Poți sincroniza videoclipurile și statisticile publice ale canalului."
+      : "Conectarea necesită YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET și YOUTUBE_REDIRECT_URI în Render.";
+    box.append(note);
+    return;
+  }
   const note=document.createElement("div");note.className="status";
   note.textContent="Conectarea OAuth pentru "+platformNames[platform]+" va fi activată după configurarea credențialelor și aprobarea permisiunilor API.";
   box.append(note);
