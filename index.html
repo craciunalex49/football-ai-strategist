@@ -263,6 +263,8 @@ async function req(path,options={}){
   return d;
 }
 let activePlatformView="overview";
+let selectedTikTokAccountId="";
+let platformAccountsCache=[];
 
 const platformNames={tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"};
 const platformIcons={tiktok:"♪",instagram:"◎",facebook:"f",youtube:"▶"};
@@ -302,16 +304,15 @@ async function loadPlatformOverview(){
 }
 function renderPlatformView(platform,overview,accountData){
   activePlatformView=platform;
+  platformAccountsCache=accountData.accounts||[];
   document.querySelectorAll(".platform-tab").forEach(button=>{
     button.classList.toggle("active",button.dataset.platform===platform);
   });
   const box=$("platformContent");box.replaceChildren();
   if(platform==="overview"){
     const by=overview.by_platform||{};
-    const entries=Object.keys(platformNames).map(key=>({
-      key,stats:by[key]||{accounts:0,videos:0,views:0,likes:0,comments:0,shares:0}
-    }));
-    entries.forEach(({key,stats})=>{
+    Object.keys(platformNames).forEach(key=>{
+      const stats=by[key]||{accounts:0,videos:0,views:0,likes:0,comments:0,shares:0};
       const card=document.createElement("div");card.className="platform-card";card.style.marginBottom="10px";
       const title=document.createElement("h3");title.textContent=platformIcons[key]+" "+platformNames[key];
       const detail=document.createElement("div");detail.className="platform-meta";
@@ -320,24 +321,40 @@ function renderPlatformView(platform,overview,accountData){
     });
     return;
   }
-  const platformAccounts=(accountData.accounts||[]).filter(a=>a.platform===platform);
+  const platformAccounts=platformAccountsCache.filter(a=>a.platform===platform);
   const title=document.createElement("h3");title.textContent=platformNames[platform];
+  box.append(title);
+  if(platform==="tiktok"){
+    const controls=document.createElement("div");controls.className="filters";controls.style.margin="12px 0";
+    const select=document.createElement("select");select.id="tiktokAccountSelector";select.setAttribute("aria-label","Selectează contul TikTok");
+    const defaultOption=document.createElement("option");defaultOption.value="";defaultOption.textContent="Cel mai recent cont conectat";select.append(defaultOption);
+    platformAccounts.forEach(account=>{
+      const option=document.createElement("option");option.value=String(account.id);
+      option.textContent=(account.display_name||account.username||account.external_account_id)+" · ID "+account.id;
+      if(String(account.id)===String(selectedTikTokAccountId))option.selected=true;
+      select.append(option);
+    });
+    select.addEventListener("change",async()=>{
+      selectedTikTokAccountId=select.value;
+      try{await loadVideos(false);status("Contul TikTok selectat a fost încărcat.","success")}
+      catch(error){status("Nu am putut încărca acest cont: "+error.message,"error")}
+    });
+    controls.append(select);
+    const link=document.createElement("a");link.className="btn";link.href=API+"/oauth";link.textContent="＋ Conectează alt cont TikTok";
+    controls.append(link);box.append(controls);
+    const info=document.createElement("div");info.className="platform-meta";
+    info.textContent=platformAccounts.length+" conturi TikTok conectate. Sincronizarea va folosi contul selectat.";
+    box.append(info);
+    return;
+  }
   const info=document.createElement("p");info.className="platform-meta";
   info.textContent=platformAccounts.length
     ? "Conturi conectate: "+platformAccounts.length+". Datele sunt agregate în dashboardul general."
     : "Nu există încă un cont "+platformNames[platform]+" conectat.";
-  box.append(title,info);
-  if(platform==="tiktok"){
-    const link=document.createElement("a");link.className="btn";link.href=API+"/oauth";link.textContent="Conectează un cont TikTok";
-    box.append(link);
-    const videoInfo=document.createElement("div");videoInfo.className="empty";
-    videoInfo.textContent="Clipurile TikTok și statisticile lor sunt afișate în dashboardul de mai jos și în overview.";
-    box.append(videoInfo);
-  }else{
-    const note=document.createElement("div");note.className="status";
-    note.textContent="Modulul de date este pregătit în baza de date, dar conectarea OAuth pentru "+platformNames[platform]+" nu este activată încă. Va fi activată după configurarea credențialelor și aprobarea permisiunilor API.";
-    box.append(note);
-  }
+  box.append(info);
+  const note=document.createElement("div");note.className="status";
+  note.textContent="Conectarea OAuth pentru "+platformNames[platform]+" va fi activată după configurarea credențialelor și aprobarea permisiunilor API.";
+  box.append(note);
 }
 
 function renderStats(){
@@ -402,7 +419,21 @@ function renderInsights(){
   items.forEach(([ic,t,d])=>{const row=document.createElement("div");row.className="insight";const i=document.createElement("div");i.className="insighticon";i.textContent=ic;const b=document.createElement("div");const h=document.createElement("div");h.className="insighttitle";h.textContent=t;const p=document.createElement("div");p.className="insighttext";p.textContent=d;b.append(h,p);row.append(i,b);box.append(row)});
 }
 async function loadVideos(showStatus=true){
-  const d=await req("/stored-videos");videos=d.videos||[];
+  const query=selectedTikTokAccountId
+    ? "/platform-videos?platform=tiktok&account_id="+encodeURIComponent(selectedTikTokAccountId)
+    : "/platform-videos?platform=tiktok";
+  const d=await req(query);
+  videos=(d.videos||[]).map(video=>({
+    ...video,
+    video_id:video.platform_video_id,
+    create_time:video.created_at,
+    share_url:video.permalink,
+    cover_image_url:video.thumbnail_url,
+    view_count:video.stats?.views??0,
+    like_count:video.stats?.likes??0,
+    comment_count:video.stats?.comments??0,
+    share_count:video.stats?.shares??0
+  }));
   renderStats();renderVideos();renderChart();renderInsights();
   if(showStatus)status(`Date încărcate: ${fmt(videos.length)} videoclipuri din Supabase.`,"success");
 }
@@ -697,7 +728,7 @@ $("generateIdeas").addEventListener("click", async () => {
   
 $("sync").addEventListener("click",async()=>{
   if(busy)return;busyState(true);status("Se sincronizează videoclipurile TikTok și se salvează istoricul…");
-  try{const d=await req("/sync-videos");await loadVideos(false);await loadGrowth();status(`Sincronizare reușită: ${fmt(d.synced)} înregistrări procesate în ${fmt(d.pages)} pagini.`,"success")}
+  try{const d=await req("/sync-videos"+(selectedTikTokAccountId?"?account_id="+encodeURIComponent(selectedTikTokAccountId):""));await loadVideos(false);await loadGrowth();status(`Sincronizare reușită: ${fmt(d.synced)} înregistrări procesate în ${fmt(d.pages)} pagini.`,"success")}
   catch(e){status(e.message+" Dacă TikTok cere reconectare, apasă «Conectează TikTok».","error")}
   finally{busyState(false)}
 });
