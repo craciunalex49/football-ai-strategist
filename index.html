@@ -336,7 +336,7 @@ function renderPlatformView(platform,overview,accountData){
     });
     select.addEventListener("change",async()=>{
       selectedTikTokAccountId=select.value;
-      try{await loadVideos(false);status("Contul TikTok selectat a fost încărcat.","success")}
+      try{await loadVideos(false);await loadGrowth();status("Contul TikTok selectat a fost încărcat.","success")}
       catch(error){status("Nu am putut încărca acest cont: "+error.message,"error")}
     });
     controls.append(select);
@@ -440,7 +440,7 @@ async function loadVideos(showStatus=true){
 async function loadGrowth(){
   const box=$("growth");
   try{
-    const d=await req("/video-growth");
+    const d=await req("/video-growth"+(selectedTikTokAccountId?"?account_id="+encodeURIComponent(selectedTikTokAccountId):""));
     const list=(d.top_by_view_growth||[]).filter(v=>num(v.views_gained)>0).slice(0,6);
     box.replaceChildren();
     if(!list.length){box.innerHTML='<div class="empty">Nu există creșteri detectabile între ultimele două sincronizări. Încearcă din nou peste câteva ore.</div>';return}
@@ -734,7 +734,7 @@ $("sync").addEventListener("click",async()=>{
 });
 $("analyze").addEventListener("click",async()=>{
   if(busy)return;busyState(true);status("Se analizează engagementul videoclipurilor…");
-  try{renderAnalysis(await req("/analyze-videos"))}
+  try{renderAnalysis(await req("/analyze-videos"+(selectedTikTokAccountId?"?account_id="+encodeURIComponent(selectedTikTokAccountId):"")))}
   catch(e){status("Analiza nu a reușit: "+e.message,"error")}
   finally{busyState(false)}
 });
