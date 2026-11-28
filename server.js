@@ -2,6 +2,8 @@ const express = require("express");
 const crypto = require("crypto");
 const { createClient } = require("@supabase/supabase-js");
 const { encryptToken, decryptToken } = require("./lib/token-crypto");
+const { createPlatformTokenStore } = require("./lib/platform-token-store");
+const { createTikTokTokenProvider } = require("./lib/tiktok-token-provider");
 
 
 const app = express();
@@ -44,9 +46,90 @@ const supabase =
       })
     : null;
 
+const tokenStore = supabase
+  ? createPlatformTokenStore({ supabase, encryptToken, decryptToken })
+  : null;
+
+const tiktokTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async ({ refreshToken }) => {
+        const body = new URLSearchParams({
+          client_key: CLIENT_KEY,
+          client_secret: CLIENT_SECRET,
+          grant_type: "refresh_token",
+          refresh_token: refreshToken
+        });
+
+        const response = await fetch(
+          "https://open.tiktokapis.com/v2/oauth/token/",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body
+          }
+        );
+        const result = await response.json();
+
+        if (!response.ok || result.error || !result.access_token) {
+          console.error("TikTok token refresh failed:", {
+            status: response.status,
+            error: result.error || "Missing access token"
+          });
+          throw new Error("TikTok token refresh failed. Reconnect this account.");
+        }
+
+        return result;
+      }
+    })
+  : null;
+
 const pendingStates = new Map();
 
-let currentToken = null;
+async function resolveTikTokAccountId(requestedAccountId = null) {
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  if (requestedAccountId !== null && requestedAccountId !== undefined &&
+      String(requestedAccountId).trim() !== "") {
+    const id = Number(requestedAccountId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error("Invalid account_id.");
+    }
+
+    const { data, error } = await supabase
+      .from("platform_accounts")
+      .select("id")
+      .eq("id", id)
+      .eq("platform", "tiktok")
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (error || !data) throw new Error("TikTok account not found or inactive.");
+    return data.id;
+  }
+
+  const { data, error } = await supabase
+    .from("platform_accounts")
+    .select("id")
+    .eq("platform", "tiktok")
+    .eq("is_active", true)
+    .order("connected_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) throw new Error("Could not load connected TikTok accounts.");
+  return data?.id || null;
+}
+
+async function getTikTokAccessToken(requestedAccountId = null) {
+  if (!tiktokTokenProvider) throw new Error("Supabase is not configured.");
+  const accountId = await resolveTikTokAccountId(requestedAccountId);
+  if (!accountId) throw new Error("No saved TikTok connection.");
+  return {
+    accountId,
+    accessToken: await tiktokTokenProvider.getAccessToken(accountId)
+  };
+}
 
 // Recover the saved TikTok connection after a server restart.
 async function loadStoredToken() {
