@@ -371,24 +371,7 @@ app.get("/auth/callback", async (req, res) => {
 });
 app.get("/videos", async (req, res) => {
   try {
-    if (!currentToken) {
-      await loadStoredToken();
-    }
-
-    if (!currentToken) {
-      return res.status(401).send(
-        'TikTok is not connected. <a href="/oauth">Connect with TikTok</a>'
-      );
-    }
-
-    try {
-      await refreshTikTokToken();
-    } catch (err) {
-      console.error("TikTok connection refresh failed:", err.message);
-      return res.status(401).send(
-        'TikTok connection needs attention. <a href="/oauth">Reconnect with TikTok</a>'
-      );
-    }
+    const { accountId, accessToken } = await getTikTokAccessToken(req.query.account_id);
 
     const fields = [
       "id",
@@ -409,7 +392,7 @@ app.get("/videos", async (req, res) => {
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${currentToken.access_token}`,
+          Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({ max_count: 20 })
@@ -448,7 +431,7 @@ app.get("/sync-videos", async (req, res) => {
       });
     }
 
-    await refreshTikTokToken();
+    const { accountId, accessToken } = await getTikTokAccessToken(req.query.account_id);
 
     const fields = [
       "id",
@@ -483,7 +466,7 @@ app.get("/sync-videos", async (req, res) => {
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${currentToken.access_token}`,
+            Authorization: `Bearer ${accessToken}`,
             "Content-Type": "application/json"
           },
           body: JSON.stringify(body)
