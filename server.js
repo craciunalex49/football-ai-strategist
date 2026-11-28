@@ -946,6 +946,19 @@ app.get("/sync-videos", async (req, res) => {
     });
   }
 });
+async function getTikTokVideoIdsForAccount(accountId) {
+  const { data, error } = await supabase
+    .from("social_videos")
+    .select("platform_video_id")
+    .eq("platform_account_id", accountId);
+
+  if (error) {
+    throw new Error("Could not load videos for the selected TikTok account.");
+  }
+
+  return [...new Set((data || []).map(row => row.platform_video_id).filter(Boolean))];
+}
+
 app.get("/analyze-videos", async (req, res) => {
   try {
     if (!supabase) {
@@ -954,11 +967,28 @@ app.get("/analyze-videos", async (req, res) => {
       });
     }
 
-    const { data: videos, error: videosError } = await supabase
+    let videoQuery = supabase
       .from("tiktok_videos")
       .select(
         "video_id, title, description, view_count, like_count, comment_count, share_count"
       );
+
+    if (req.query.account_id !== undefined) {
+      const accountId = await resolveTikTokAccountId(req.query.account_id);
+      const videoIds = await getTikTokVideoIdsForAccount(accountId);
+      if (videoIds.length === 0) {
+        return res.json({
+          success: true,
+          analyzed: 0,
+          average_engagement_rate: null,
+          videos: [],
+          message: "No videos found for this TikTok account. Sync videos first."
+        });
+      }
+      videoQuery = videoQuery.in("video_id", videoIds);
+    }
+
+    const { data: videos, error: videosError } = await videoQuery;
 
     if (videosError) {
       console.error("Could not load videos for analysis:", videosError.code);
@@ -1100,11 +1130,27 @@ app.get("/video-growth", async (req, res) => {
     const pageSize = 1000;
 
     while (true) {
-      const { data, error } = await supabase
+      let historyQuery = supabase
         .from("video_stats_history")
         .select(
           "video_id, recorded_at, view_count, like_count, comment_count, share_count"
-        )
+        );
+
+      if (req.query.account_id !== undefined) {
+        const accountId = await resolveTikTokAccountId(req.query.account_id);
+        const videoIds = await getTikTokVideoIdsForAccount(accountId);
+        if (videoIds.length === 0) {
+          return res.json({
+            success: true,
+            videos_compared: 0,
+            note: "No videos found for this TikTok account.",
+            top_by_view_growth: []
+          });
+        }
+        historyQuery = historyQuery.in("video_id", videoIds);
+      }
+
+      const { data, error } = await historyQuery
         .order("video_id", { ascending: true })
         .order("recorded_at", { ascending: false })
         .range(start, start + pageSize - 1);
