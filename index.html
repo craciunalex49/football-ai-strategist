@@ -243,6 +243,7 @@ footer a{color:#81b7ff}
 const API="https://football-ai-strategist-api.onrender.com";
 const $=id=>document.getElementById(id);
 let videos=[],busy=false;
+let dashboardSessionToken=sessionStorage.getItem("fas_session")||"";
 
 const num=n=>Number(n||0);
 const fmt=n=>num(n).toLocaleString("ro-RO");
@@ -258,7 +259,9 @@ const dateOf=v=>{if(!v.create_time)return"Data indisponibilă";let d=String(v.cr
 function status(msg,type=""){ $("status").textContent=msg;$("status").className="status "+type; }
 function busyState(on){busy=on;["sync","analyze","refreshGrowth"].forEach(id=>$(id).disabled=on)}
 async function req(path,options={}){
-  const r=await fetch(API+path,options);
+  const headers={...(options.headers||{})};
+  if(dashboardSessionToken)headers.Authorization="Bearer "+dashboardSessionToken;
+  const r=await fetch(API+path,{...options,headers});
   let d;try{d=await r.json()}catch{throw new Error("Serverul nu a returnat un răspuns valid.")}
   if(!r.ok||d.success===false)throw new Error(d.error||d.message||"Cererea a eșuat ("+r.status+").");
   return d;
@@ -857,7 +860,8 @@ $("loginForm").addEventListener("submit",async event=>{
   const button=$("loginButton");button.disabled=true;
   $("loginStatus").textContent="Se verifică parola…";
   try{
-    await req("/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:$("loginPassword").value})});
+    const login=await req("/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:$("loginPassword").value})});
+    dashboardSessionToken=login.token;sessionStorage.setItem("fas_session",dashboardSessionToken);
     $("loginPassword").value="";
     showAuthenticatedDashboard();
     await loadAuthenticatedData();
@@ -865,7 +869,7 @@ $("loginForm").addEventListener("submit",async event=>{
   finally{button.disabled=false}
 });
 $("logout").addEventListener("click",async()=>{
-  try{await req("/auth/logout",{method:"POST"});document.body.classList.remove("authenticated");$("logout").style.display="none"}
+  try{await req("/auth/logout",{method:"POST"});dashboardSessionToken="";sessionStorage.removeItem("fas_session");document.body.classList.remove("authenticated");$("logout").style.display="none"}
   catch(error){status("Nu s-a putut închide sesiunea: "+error.message,"error")}
 });
 (async()=>{
