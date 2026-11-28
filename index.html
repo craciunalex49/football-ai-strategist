@@ -402,7 +402,7 @@ function renderPlatformView(platform,overview,accountData){
     const note=document.createElement("div");note.className="status";
     note.textContent=platformAccounts.length
       ? "Pagină Facebook conectată. Poți importa videoclipurile și statisticile disponibile."
-      : "Necesită aplicație Meta cu Facebook Login, permisiuni pages_show_list și pages_read_engagement și acces la cel puțin o pagină.";
+      : "Configurare necesară în Meta for Developers: activează produsul Facebook Login, adaugă callback-ul /auth/facebook/callback, acordă pages_show_list, pages_read_engagement și pages_read_user_content și autorizează un utilizator care administrează cel puțin o pagină Facebook. Instagram Unified Login nu activează automat Facebook Login.";
     box.append(note);
     return;
   }
@@ -444,7 +444,7 @@ function renderPlatformView(platform,overview,accountData){
     const note=document.createElement("div");note.className="status";
     note.textContent=platformAccounts.length
       ? "Canal conectat. Poți sincroniza videoclipurile și statisticile publice ale canalului."
-      : "Conectarea necesită YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET și YOUTUBE_REDIRECT_URI în Render.";
+      : "Configurare necesară: activează YouTube Data API v3 în Google Cloud, creează un OAuth Client ID de tip Web și adaugă în Render YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET și YOUTUBE_REDIRECT_URI=https://football-ai-strategist-api.onrender.com/auth/youtube/callback.";
     box.append(note);
     return;
   }
