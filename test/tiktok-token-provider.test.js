@@ -93,3 +93,19 @@ test("shares one refresh operation between concurrent requests for the same acco
   assert.equal(refreshCount, 1);
   assert.equal(saveCount, 1);
 });
+
+test("returns a platform token with no expiry without attempting refresh", async () => {
+  const provider = createTikTokTokenProvider({
+    tokenStore: {
+      load: async () => ({
+        access_token: "page-access-token",
+        refresh_token: null,
+        expires_at: null
+      }),
+      save: async () => assert.fail("A non-expiring token must not be refreshed")
+    },
+    refreshAccessToken: async () => assert.fail("A non-expiring token must not be refreshed")
+  });
+
+  assert.equal(await provider.getAccessToken(11), "page-access-token");
+});
