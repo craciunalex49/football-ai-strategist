@@ -190,6 +190,7 @@ const tiktokTokenProvider = tokenStore
   : null;
 
 const INSTAGRAM_REDIRECT_URI = process.env.INSTAGRAM_REDIRECT_URI;
+const INSTAGRAM_CONFIG_ID = process.env.INSTAGRAM_CONFIG_ID;
 const pendingInstagramStates = new Map();
 
 const instagramTokenProvider = tokenStore
@@ -579,8 +580,8 @@ app.get("/auth/callback", async (req, res) => {
   }
 });
 app.get("/oauth/instagram", (req, res) => {
-  if (!FACEBOOK_APP_ID || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET) {
-    return res.status(503).send("Instagram Facebook Login is not configured on the backend.");
+  if (!FACEBOOK_APP_ID || !INSTAGRAM_CONFIG_ID || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("Instagram Unified Login is not configured on the backend.");
   }
 
   const stateValue = crypto.randomBytes(32).toString("hex");
@@ -593,8 +594,9 @@ app.get("/oauth/instagram", (req, res) => {
   const url = new URL("https://www.facebook.com/" + FACEBOOK_GRAPH_VERSION + "/dialog/oauth");
   url.searchParams.set("client_id", FACEBOOK_APP_ID);
   url.searchParams.set("redirect_uri", INSTAGRAM_REDIRECT_URI);
+  url.searchParams.set("config_id", INSTAGRAM_CONFIG_ID);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", "instagram_basic,instagram_manage_insights,pages_show_list,pages_read_engagement");
+  url.searchParams.set("override_default_response_type", "true");
   url.searchParams.set("state", stateValue + "." + signature);
   return res.redirect(url.toString());
 });
@@ -605,8 +607,9 @@ app.get("/auth/instagram/callback", async (req, res) => {
   if (typeof code !== "string" || typeof state !== "string") {
     return res.status(400).send("Missing Instagram authorization response.");
   }
-  if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET || !supabase) {
-    return res.status(503).send("Instagram Facebook Login backend configuration is incomplete.");
+  if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET || !INSTAGRAM_CONFIG_ID ||
+      !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("Instagram Unified Login backend configuration is incomplete.");
   }
 
   const separator = state.lastIndexOf(".");
@@ -632,64 +635,43 @@ app.get("/auth/instagram/callback", async (req, res) => {
     exchangeUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
     exchangeUrl.searchParams.set("redirect_uri", INSTAGRAM_REDIRECT_URI);
     exchangeUrl.searchParams.set("code", code);
-    const shortResponse = await fetch(exchangeUrl.toString());
-    const shortToken = await shortResponse.json();
-    if (!shortResponse.ok || !shortToken.access_token) {
-      console.error("Instagram Facebook code exchange failed:", shortResponse.status);
-      return res.status(502).send("Could not exchange the Facebook authorization code for Instagram.");
-    }
-
-    const longUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
-    longUrl.searchParams.set("grant_type", "fb_exchange_token");
-    longUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
-    longUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
-    longUrl.searchParams.set("fb_exchange_token", shortToken.access_token);
-    const longResponse = await fetch(longUrl.toString());
-    const longToken = await longResponse.json();
-    if (!longResponse.ok || !longToken.access_token ||
-        !Number.isFinite(Number(longToken.expires_in)) || Number(longToken.expires_in) <= 0) {
-      console.error("Instagram Facebook long-lived token exchange failed:", longResponse.status);
-      return res.status(502).send("Could not obtain a valid long-lived Facebook user token for Instagram.");
+    const tokenResponse = await fetch(exchangeUrl.toString());
+    const tokenResult = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokenResult.access_token) {
+      console.error("Instagram Unified Login code exchange failed:", tokenResponse.status);
+      return res.status(502).send("Could not exchange the Instagram authorization code.");
     }
 
     const linkedAccounts = [];
-    let pagesUrl = new URL(FACEBOOK_GRAPH_URL + "/me/accounts");
-    pagesUrl.searchParams.set("fields", "id,name,instagram_business_account{id,username}");
-    pagesUrl.searchParams.set("limit", "100");
-    pagesUrl.searchParams.set("access_token", longToken.access_token);
-    for (let pageNumber = 0; pagesUrl && pageNumber < 20; pageNumber += 1) {
-      const pagesResponse = await fetch(pagesUrl.toString());
-      const pagesResult = await pagesResponse.json();
-      if (!pagesResponse.ok) {
-        console.error("Instagram linked Page lookup failed:", pagesResult.error?.message || pagesResult.error?.code);
-        return res.status(502).send("Could not retrieve Facebook Pages and linked Instagram professional accounts.");
+    let accountsUrl = new URL(FACEBOOK_GRAPH_URL + "/me/assigned_instagram_accounts");
+    accountsUrl.searchParams.set("fields", "id,username,name");
+    accountsUrl.searchParams.set("limit", "100");
+    accountsUrl.searchParams.set("access_token", tokenResult.access_token);
+    for (let pageNumber = 0; accountsUrl && pageNumber < 20; pageNumber += 1) {
+      const accountsResponse = await fetch(accountsUrl.toString());
+      const accountsResult = await accountsResponse.json();
+      if (!accountsResponse.ok) {
+        console.error("Instagram assigned account lookup failed:", accountsResult.error?.message || accountsResult.error?.code);
+        return res.status(502).send("Could not retrieve Instagram accounts assigned to the selected business portfolio.");
       }
-      linkedAccounts.push(...(pagesResult.data || [])
-        .filter(page => page.instagram_business_account?.id)
-        .map(page => ({
-          instagram: page.instagram_business_account,
-          pageName: page.name || String(page.id)
-        })));
-      pagesUrl = pagesResult.paging?.next ? new URL(pagesResult.paging.next) : null;
+      linkedAccounts.push(...(accountsResult.data || []));
+      accountsUrl = accountsResult.paging?.next ? new URL(accountsResult.paging.next) : null;
     }
 
     if (!linkedAccounts.length) {
-      return res.status(400).send("No Instagram professional account linked to a Facebook Page was found. Link an Instagram Business or Creator account to a Facebook Page and try again.");
+      return res.status(400).send("No Instagram professional account was assigned to this business integration. Check the selected business portfolio and Instagram assets in Meta.");
     }
 
-    let savedCount = 0;
-    const expiresAt = Date.now() + Number(longToken.expires_in) * 1000;
-
-    for (const linked of linkedAccounts) {
-      const instagram = linked.instagram;
-      const externalId = String(instagram.id);
+    for (const instagram of linkedAccounts) {
+      const externalId = String(instagram.id || "");
+      if (!externalId) continue;
       const { data: account, error: accountError } = await supabase
         .from("platform_accounts")
         .upsert({
           platform: "instagram",
           external_account_id: externalId,
           username: instagram.username || externalId,
-          display_name: instagram.username || linked.pageName,
+          display_name: instagram.name || instagram.username || externalId,
           account_type: "professional",
           connected_at: new Date().toISOString(),
           is_active: true,
@@ -701,17 +683,16 @@ app.get("/auth/instagram/callback", async (req, res) => {
 
       await tokenStore.save({
         platformAccountId: account.id,
-        accessToken: longToken.access_token,
+        accessToken: tokenResult.access_token,
         refreshToken: null,
-        expiresAt,
-        scopes: "instagram_basic,instagram_manage_insights,pages_show_list,pages_read_engagement"
+        expiresAt: null,
+        scopes: "Instagram Unified Login configuration " + INSTAGRAM_CONFIG_ID
       });
-      savedCount += 1;
     }
 
     return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=instagram");
   } catch (err) {
-    console.error("Instagram Facebook Login callback failed:", err.message);
+    console.error("Instagram Unified Login callback failed:", err.message);
     return res.status(500).send("Instagram authorization failed. Check backend logs.");
   }
 });
