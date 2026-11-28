@@ -118,7 +118,55 @@ async function resolveTikTokAccountId(requestedAccountId = null) {
     .maybeSingle();
 
   if (error) throw new Error("Could not load connected TikTok accounts.");
-  return data?.id || null;
+  if (data?.id) return data.id;
+
+  // Backward-compatible bootstrap: migrate the existing single TikTok
+  // connection into the new account-scoped tables on first use.
+  const { data: legacyToken, error: legacyError } = await supabase
+    .from("tiktok_tokens")
+    .select("open_id, access_token_encrypted, refresh_token_encrypted, expires_at, scopes")
+    .order("updated_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (legacyError) {
+    throw new Error("Could not load the legacy TikTok connection.");
+  }
+  if (!legacyToken) return null;
+
+  const { data: migratedAccount, error: migrateAccountError } = await supabase
+    .from("platform_accounts")
+    .upsert(
+      {
+        platform: "tiktok",
+        external_account_id: legacyToken.open_id,
+        username: legacyToken.open_id,
+        display_name: legacyToken.open_id,
+        account_type: "personal",
+        is_active: true,
+        updated_at: new Date().toISOString()
+      },
+      { onConflict: "platform,external_account_id" }
+    )
+    .select("id")
+    .single();
+
+  if (migrateAccountError || !migratedAccount) {
+    throw new Error("Could not migrate the existing TikTok account.");
+  }
+
+  await tokenStore.save({
+    platformAccountId: migratedAccount.id,
+    accessToken: decryptToken(legacyToken.access_token_encrypted),
+    refreshToken: legacyToken.refresh_token_encrypted
+      ? decryptToken(legacyToken.refresh_token_encrypted)
+      : null,
+    expiresAt: legacyToken.expires_at || null,
+    scopes: legacyToken.scopes || null
+  });
+
+  console.log("Migrated the existing TikTok connection:", migratedAccount.id);
+  return migratedAccount.id;
 }
 
 async function getTikTokAccessToken(requestedAccountId = null) {
