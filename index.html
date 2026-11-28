@@ -390,6 +390,8 @@ function renderPlatformView(platform,overview,accountData){
     });
     select.addEventListener("change",async()=>{
       selectedTikTokAccountId=select.value;
+      selectedDashboardAccountId=select.value;
+      renderDashboardControls();
       try{await loadVideos(false);await loadGrowth();status("Contul TikTok selectat a fost încărcat.","success")}
       catch(error){status("Nu am putut încărca acest cont: "+error.message,"error")}
     });
@@ -922,11 +924,21 @@ $("sync").addEventListener("click",async()=>{
   const completed=[],failed=[];
   try{
     for(const platform of targets){
-      try{
-        const suffix=selectedAccount?"?account_id="+encodeURIComponent(selectedAccount.id):"";
-        const result=await req(syncPaths[platform]+suffix);
-        completed.push(platformNames[platform]+": "+fmt(result.synced||0));
-      }catch(error){failed.push(platformNames[platform]+": "+error.message)}
+      const accounts=platformAccountsCache.filter(account=>account.is_active&&account.platform===platform);
+      const accountTargets=selectedAccount?[selectedAccount]:(platform==="tiktok"?accounts:[null]);
+      if(!accountTargets.length){
+        failed.push(platformNames[platform]+": niciun cont conectat");
+        continue;
+      }
+      let platformSynced=0;
+      for(const account of accountTargets){
+        try{
+          const suffix=account?"?account_id="+encodeURIComponent(account.id):"";
+          const result=await req(syncPaths[platform]+suffix);
+          platformSynced+=Number(result.synced)||0;
+        }catch(error){failed.push((account?.display_name||platformNames[platform])+": "+error.message)}
+      }
+      completed.push(platformNames[platform]+": "+fmt(platformSynced)+" materiale");
     }
     await loadPlatformOverview();
     await loadVideos(false);
