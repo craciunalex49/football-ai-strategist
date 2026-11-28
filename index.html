@@ -359,6 +359,27 @@ function renderPlatformView(platform,overview,accountData){
     ? "Conturi conectate: "+platformAccounts.length+". Datele sunt agregate în dashboardul general."
     : "Nu există încă un cont "+platformNames[platform]+" conectat.";
   box.append(info);
+  if(platform==="instagram"){
+    const controls=document.createElement("div");controls.className="actions";controls.style.margin="12px 0";
+    const connect=document.createElement("a");connect.className="btn";connect.href=API+"/oauth/instagram";connect.textContent="＋ Conectează Instagram";
+    const sync=document.createElement("button");sync.className="secondary";sync.textContent="↻ Sincronizează Instagram";
+    sync.addEventListener("click",async()=>{
+      sync.disabled=true;
+      try{
+        const result=await req("/sync-instagram");
+        await loadPlatformOverview();
+        status("Instagram sincronizat: "+fmt(result.synced)+" materiale.","success");
+      }catch(error){status("Sincronizarea Instagram a eșuat: "+error.message,"error")}
+      finally{sync.disabled=false}
+    });
+    controls.append(connect,sync);box.append(controls);
+    const note=document.createElement("div");note.className="status";
+    note.textContent=platformAccounts.length
+      ? "Cont profesional conectat. Poți importa materialele și statisticile disponibile prin API."
+      : "Necesită cont Instagram Business sau Creator și credențiale Meta/Instagram configurate în Render.";
+    box.append(note);
+    return;
+  }
   if(platform==="youtube"){
     const controls=document.createElement("div");controls.className="actions";controls.style.margin="12px 0";
     const connect=document.createElement("a");connect.className="btn";connect.href=API+"/oauth/youtube";connect.textContent="＋ Conectează canal YouTube";
