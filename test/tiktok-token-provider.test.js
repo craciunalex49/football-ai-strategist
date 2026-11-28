@@ -58,3 +58,38 @@ test("rejects an account without a stored token", async () => {
 
   await assert.rejects(() => provider.getAccessToken(3), /No saved TikTok connection/);
 });
+
+test("shares one refresh operation between concurrent requests for the same account", async () => {
+  let refreshCount = 0;
+  let saveCount = 0;
+  const tokenStore = {
+    load: async () => ({
+      access_token: "expired-access",
+      refresh_token: "refresh",
+      expires_at: Date.now() - 1000
+    }),
+    save: async () => { saveCount += 1; }
+  };
+  const provider = createTikTokTokenProvider({
+    tokenStore,
+    refreshAccessToken: async () => {
+      refreshCount += 1;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return {
+        access_token: "fresh-access",
+        refresh_token: "fresh-refresh",
+        expires_in: 3600
+      };
+    }
+  });
+
+  const results = await Promise.all([
+    provider.getAccessToken(9),
+    provider.getAccessToken(9),
+    provider.getAccessToken(9)
+  ]);
+
+  assert.deepEqual(results, ["fresh-access", "fresh-access", "fresh-access"]);
+  assert.equal(refreshCount, 1);
+  assert.equal(saveCount, 1);
+});
