@@ -273,6 +273,11 @@ async function loadPlatformOverview(){
     req("/platform-overview"),
     req("/platform-accounts")
   ]);
+  platformAccountsCache=accountData.accounts||[];
+  if(!selectedTikTokAccountId){
+    const latestTikTok=platformAccountsCache.find(account=>account.platform==="tiktok"&&account.is_active);
+    if(latestTikTok) selectedTikTokAccountId=String(latestTikTok.id);
+  }
   const summary=overview.summary||{};
   const box=$("platformOverview");
   box.replaceChildren();
@@ -327,7 +332,9 @@ function renderPlatformView(platform,overview,accountData){
   if(platform==="tiktok"){
     const controls=document.createElement("div");controls.className="filters";controls.style.margin="12px 0";
     const select=document.createElement("select");select.id="tiktokAccountSelector";select.setAttribute("aria-label","Selectează contul TikTok");
-    const defaultOption=document.createElement("option");defaultOption.value="";defaultOption.textContent="Cel mai recent cont conectat";select.append(defaultOption);
+    if(!platformAccounts.length){
+      const option=document.createElement("option");option.value="";option.textContent="Niciun cont conectat";option.disabled=true;option.selected=true;select.append(option);
+    }
     platformAccounts.forEach(account=>{
       const option=document.createElement("option");option.value=String(account.id);
       option.textContent=(account.display_name||account.username||account.external_account_id)+" · ID "+account.id;
