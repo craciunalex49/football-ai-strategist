@@ -417,6 +417,214 @@ app.get("/auth/callback", async (req, res) => {
     res.status(500).send("Authorization failed. Check Render logs.");
   }
 });
+app.get("/platform-accounts", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({ success: false, error: "Supabase is not configured." });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("platform_accounts")
+      .select("id, platform, external_account_id, username, display_name, avatar_url, account_type, connected_at, is_active")
+      .order("connected_at", { ascending: false });
+
+    if (error) throw error;
+
+    return res.json({
+      success: true,
+      accounts: data || [],
+      platforms: ["tiktok", "instagram", "facebook", "youtube"]
+    });
+  } catch (err) {
+    console.error("Platform accounts request failed:", err.code || err.message);
+    return res.status(500).json({
+      success: false,
+      error: "Could not load connected platform accounts."
+    });
+  }
+});
+
+app.get("/platform-overview", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({ success: false, error: "Supabase is not configured." });
+  }
+
+  try {
+    const { data: accounts, error: accountsError } = await supabase
+      .from("platform_accounts")
+      .select("id, platform, username, display_name, avatar_url, connected_at, is_active")
+      .eq("is_active", true)
+      .order("connected_at", { ascending: false });
+
+    if (accountsError) throw accountsError;
+
+    const accountIds = (accounts || []).map(account => account.id);
+    if (accountIds.length === 0) {
+      return res.json({
+        success: true,
+        accounts: [],
+        summary: {
+          connected_accounts: 0,
+          total_videos: 0,
+          total_views: 0,
+          total_likes: 0,
+          total_comments: 0,
+          total_shares: 0
+        },
+        by_platform: {}
+      });
+    }
+
+    const { data: videos, error: videosError } = await supabase
+      .from("social_videos")
+      .select("id, platform_account_id, platform_video_id, title, description, created_at, permalink, thumbnail_url")
+      .in("platform_account_id", accountIds);
+
+    if (videosError) throw videosError;
+
+    const videoIds = (videos || []).map(video => video.id);
+    let history = [];
+    if (videoIds.length > 0) {
+      const { data, error } = await supabase
+        .from("social_stats_history")
+        .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves")
+        .in("social_video_id", videoIds)
+        .order("recorded_at", { ascending: false });
+
+      if (error) throw error;
+      history = data || [];
+    }
+
+    const latestByVideo = new Map();
+    for (const snapshot of history) {
+      if (!latestByVideo.has(snapshot.social_video_id)) {
+        latestByVideo.set(snapshot.social_video_id, snapshot);
+      }
+    }
+
+    const accountById = new Map((accounts || []).map(account => [account.id, account]));
+    const byPlatform = {};
+    const summary = {
+      connected_accounts: accounts.length,
+      total_videos: videos?.length || 0,
+      total_views: 0,
+      total_likes: 0,
+      total_comments: 0,
+      total_shares: 0
+    };
+
+    for (const video of videos || []) {
+      const platform = accountById.get(video.platform_account_id)?.platform;
+      if (!platform) continue;
+      const stats = latestByVideo.get(video.id) || {};
+      if (!byPlatform[platform]) {
+        byPlatform[platform] = {
+          accounts: accounts.filter(account => account.platform === platform).length,
+          videos: 0, views: 0, likes: 0, comments: 0, shares: 0
+        };
+      }
+      const bucket = byPlatform[platform];
+      bucket.videos += 1;
+      for (const metric of ["views", "likes", "comments", "shares"]) {
+        const value = Number(stats[metric] || 0);
+        bucket[metric] += value;
+        summary["total_" + metric] += value;
+      }
+    }
+
+    return res.json({
+      success: true,
+      accounts,
+      summary,
+      by_platform: byPlatform
+    });
+  } catch (err) {
+    console.error("Platform overview failed:", err.code || err.message);
+    return res.status(500).json({
+      success: false,
+      error: "Could not build the multi-platform overview."
+    });
+  }
+});
+
+app.get("/platform-videos", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({ success: false, error: "Supabase is not configured." });
+  }
+
+  const platform = String(req.query.platform || "").toLowerCase();
+  const accountIdValue = req.query.account_id;
+  if (!["tiktok", "instagram", "facebook", "youtube"].includes(platform)) {
+    return res.status(400).json({ success: false, error: "A valid platform is required." });
+  }
+
+  try {
+    let accountQuery = supabase
+      .from("platform_accounts")
+      .select("id")
+      .eq("platform", platform)
+      .eq("is_active", true);
+
+    if (accountIdValue !== undefined) {
+      const accountId = Number(accountIdValue);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    const accountIds = (accounts || []).map(account => account.id);
+    if (accountIds.length === 0) {
+      return res.json({ success: true, platform, videos: [] });
+    }
+
+    const { data: videos, error: videosError } = await supabase
+      .from("social_videos")
+      .select("*")
+      .in("platform_account_id", accountIds)
+      .order("created_at", { ascending: false });
+
+    if (videosError) throw videosError;
+
+    const videoIds = (videos || []).map(video => video.id);
+    let history = [];
+    if (videoIds.length > 0) {
+      const { data, error } = await supabase
+        .from("social_stats_history")
+        .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves, metrics_extra")
+        .in("social_video_id", videoIds)
+        .order("recorded_at", { ascending: false });
+
+      if (error) throw error;
+      history = data || [];
+    }
+
+    const latestByVideo = new Map();
+    for (const snapshot of history) {
+      if (!latestByVideo.has(snapshot.social_video_id)) {
+        latestByVideo.set(snapshot.social_video_id, snapshot);
+      }
+    }
+
+    return res.json({
+      success: true,
+      platform,
+      videos: (videos || []).map(video => ({
+        ...video,
+        stats: latestByVideo.get(video.id) || null
+      }))
+    });
+  } catch (err) {
+    console.error("Platform videos request failed:", err.code || err.message);
+    return res.status(500).json({
+      success: false,
+      error: "Could not load videos for this platform."
+    });
+  }
+});
+
 app.get("/videos", async (req, res) => {
   try {
     const { accountId, accessToken } = await getTikTokAccessToken(req.query.account_id);
