@@ -934,22 +934,27 @@ app.get("/sync-facebook", async (req, res) => {
     let totalSynced = 0;
     let totalPostsScanned = 0;
     let totalVideoPostsFound = 0;
+    const diagnostics = [];
     for (const account of accounts) {
       const accessToken = await facebookTokenProvider.getAccessToken(account.id);
-      const postsUrl = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/published_posts");
+      const postsUrl = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/feed");
       postsUrl.searchParams.set(
         "fields",
-        "id,message,created_time,permalink_url,status_type,full_picture,attachments{media_type,type,url,target,media},shares,reactions.limit(0).summary(true),comments.limit(0).summary(true)"
+        "id,message,created_time,permalink_url,status_type,is_published,source,full_picture,attachments{media_type,type,url,target,media},shares,reactions.limit(0).summary(true),comments.limit(0).summary(true)"
       );
       postsUrl.searchParams.set("limit", "100");
       postsUrl.searchParams.set("access_token", accessToken);
 
       let nextUrl = postsUrl;
+      let accountPosts = 0;
+      let accountVideos = 0;
+      const attachmentTypes = {};
+      const statusTypes = {};
       for (let pageNumber = 0; nextUrl && pageNumber < 20; pageNumber += 1) {
         const response = await fetch(nextUrl.toString());
         const result = await response.json();
         if (!response.ok) {
-          console.error("Facebook published posts request failed:", {
+          console.error("Facebook Page feed request failed:", {
             pageId: account.external_account_id,
             status: response.status,
             code: result.error?.code,
@@ -957,29 +962,37 @@ app.get("/sync-facebook", async (req, res) => {
             message: result.error?.message
           });
           throw new Error(
-            result.error?.code === 10 || result.error?.code === 200
-              ? "Meta nu permite citirea postărilor paginii cu permisiunile actuale. Verifică pages_read_engagement și accesul la Page."
-              : "Facebook Page posts request failed. Check backend logs."
+            result.error?.code === 10 || result.error?.code === 200 || result.error?.code === 283
+              ? "Meta nu permite citirea feed-ului cu accesul actual. Verifică pages_read_engagement și rolul de administrator al paginii."
+              : "Facebook Page feed request failed: " + (result.error?.message || "unknown Graph API error")
           );
         }
 
         const posts = Array.isArray(result.data) ? result.data : [];
+        accountPosts += posts.length;
         totalPostsScanned += posts.length;
         const videoPosts = posts.filter(post => {
           const attachments = post.attachments?.data || [];
-          const isVideoStatus = String(post.status_type || "").toLowerCase().includes("video");
+          for (const attachment of attachments) {
+            const type = String(attachment.media_type || attachment.type || "unknown").toLowerCase();
+            attachmentTypes[type] = (attachmentTypes[type] || 0) + 1;
+          }
+          const status = String(post.status_type || "unknown").toLowerCase();
+          statusTypes[status] = (statusTypes[status] || 0) + 1;
+          const isVideoStatus = /video|reel/.test(status);
           const hasVideoAttachment = attachments.some(attachment => {
             const type = String(attachment.media_type || attachment.type || "").toLowerCase();
-            return type.includes("video") || type.includes("reel");
+            return /video|reel/.test(type);
           });
-          return isVideoStatus || hasVideoAttachment;
+          return Boolean(post.source) || isVideoStatus || hasVideoAttachment;
         });
+        accountVideos += videoPosts.length;
         totalVideoPostsFound += videoPosts.length;
 
         const rows = videoPosts.map(post => {
           const attachment = (post.attachments?.data || []).find(item => {
             const type = String(item.media_type || item.type || "").toLowerCase();
-            return type.includes("video") || type.includes("reel");
+            return /video|reel/.test(type);
           }) || (post.attachments?.data || [])[0] || {};
           const media = attachment.media || {};
           const image = media.image || {};
@@ -996,7 +1009,9 @@ app.get("/sync-facebook", async (req, res) => {
               likes: Number(post.reactions?.summary?.total_count || 0),
               comments: Number(post.comments?.summary?.total_count || 0),
               shares: Number(post.shares?.count || 0),
-              metrics_note: "Facebook published-post endpoint does not expose a universal video view count."
+              media_source_available: Boolean(post.source),
+              status_type: post.status_type || null,
+              metrics_note: "Facebook Page feed does not expose a universal video view count."
             }
           };
         });
@@ -1007,7 +1022,6 @@ app.get("/sync-facebook", async (req, res) => {
             .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
             .select("id, platform_video_id");
           if (saveError || !saved) throw new Error("Could not save Facebook videos.");
-
           const byId = new Map(rows.map(row => [row.platform_video_id, row]));
           const history = saved.map(item => {
             const row = byId.get(item.platform_video_id);
@@ -1030,6 +1044,13 @@ app.get("/sync-facebook", async (req, res) => {
         }
         nextUrl = result.paging?.next ? new URL(result.paging.next) : null;
       }
+      diagnostics.push({
+        page_name: account.display_name,
+        posts_scanned: accountPosts,
+        video_posts_detected: accountVideos,
+        status_types: statusTypes,
+        attachment_types: attachmentTypes
+      });
     }
     return res.json({
       success: true,
@@ -1037,7 +1058,8 @@ app.get("/sync-facebook", async (req, res) => {
       accounts: accounts.length,
       posts_scanned: totalPostsScanned,
       video_posts_found: totalVideoPostsFound,
-      note: "Facebook Reels are not included by the Page published_posts endpoint; video view counts are not exposed consistently by this endpoint."
+      diagnostics,
+      note: "Sync uses Page Feed. Reels are not returned by Page Feed; Page VideoReels is write-only in the current Graph API."
     });
   } catch (err) {
     console.error("Facebook sync failed:", err.message);
