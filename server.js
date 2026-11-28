@@ -620,7 +620,7 @@ app.get("/sync-instagram", async (req, res) => {
       let pageCount = 0;
       do {
         const url = new URL("https://graph.instagram.com/me/media");
-        url.searchParams.set("fields", "id,caption,media_type,permalink,thumbnail_url,timestamp,like_count,comments_count,view_count");
+        url.searchParams.set("fields", "id,caption,media_type,permalink,thumbnail_url,timestamp,like_count,comments_count");
         url.searchParams.set("limit", "50");
         url.searchParams.set("access_token", accessToken);
         if (after) url.searchParams.set("after", after);
