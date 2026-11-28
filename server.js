@@ -258,11 +258,11 @@ app.get("/oauth", (req, res) => {
 });
 
 app.get("/auth/callback", async (req, res) => {
-  const { code, state, error, error_deion } = req.query;
+  const { code, state, error, error_description } = req.query;
 
   if (error) {
     return res.status(400).send(
-      `TikTok authorization failed: ${String(error_deion || error)}`
+      `TikTok authorization failed: ${String(error_description || error)}`
     );
   }
 
@@ -407,16 +407,55 @@ app.get("/auth/callback", async (req, res) => {
 
     console.log("TikTok account connected:", account.id);
 
-    res.send(`
-      <h1>TikTok connected successfully!</h1>
-      <p>Temporary test session created.</p>
-      <p><a href="/videos">Load your TikTok videos</a></p>
-    `);
+    return res.redirect(
+      "https://craciunalex49.github.io/football-ai-strategist/?connected=tiktok"
+    );
   } catch (err) {
     console.error("OAuth callback failed:", err.message);
     res.status(500).send("Authorization failed. Check Render logs.");
   }
 });
+app.get("/platform-health", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({
+      success: false,
+      status: "error",
+      error: "Supabase is not configured."
+    });
+  }
+
+  const tables = [
+    "platform_accounts",
+    "platform_tokens",
+    "social_videos",
+    "social_stats_history",
+    "social_analytics",
+    "platform_stats_history"
+  ];
+
+  const checks = await Promise.all(tables.map(async table => {
+    try {
+      const { count, error } = await supabase
+        .from(table)
+        .select("id", { count: "exact", head: true });
+      return {
+        table,
+        status: error ? "error" : "ok",
+        count: error ? null : count
+      };
+    } catch (error) {
+      return { table, status: "error", count: null };
+    }
+  }));
+
+  const ready = checks.every(check => check.status === "ok");
+  return res.status(ready ? 200 : 503).json({
+    success: ready,
+    status: ready ? "ready" : "needs_attention",
+    tables: checks
+  });
+});
+
 app.get("/platform-accounts", async (req, res) => {
   if (!supabase) {
     return res.status(500).json({ success: false, error: "Supabase is not configured." });
