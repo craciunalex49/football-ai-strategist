@@ -109,7 +109,7 @@ footer a{color:#81b7ff}
 <header>
   <div class="brand">
     <div class="logo">⚽</div>
-    <div>Football <span>AI Strategist</span><div class="sub">TIKTOK PERFORMANCE STUDIO</div></div>
+    <div>Football <span>AI Strategist</span><div class="sub">MULTI-PLATFORM CREATOR STUDIO</div></div>
   </div>
   <div class="actions"><a class="btn secondary" href="#" data-oauth-path="/oauth">↗ Conectează TikTok</a><button id="logout" class="secondary" style="display:none">Ieșire</button></div>
 </header>
@@ -157,7 +157,17 @@ footer a{color:#81b7ff}
       <p>Înțelege ce funcționează, identifică videoclipurile cu rezultate bune și urmărește evoluția contului tău de fotbal.</p>
     </div>
     <div class="actions">
-      <button id="sync">↻ Sincronizează TikTok</button>
+      <select id="dashboardPlatform" aria-label="Platforma analizată">
+        <option value="all">Toate platformele</option>
+        <option value="tiktok">TikTok</option>
+        <option value="instagram">Instagram</option>
+        <option value="facebook">Facebook</option>
+        <option value="youtube">YouTube</option>
+      </select>
+      <select id="dashboardAccount" aria-label="Contul analizat">
+        <option value="">Toate conturile</option>
+      </select>
+      <button id="sync">↻ Sincronizează platforma</button>
       <button id="analyze" class="secondary">✦ Analizează clipurile</button>
     </div>
   </section>
@@ -296,7 +306,8 @@ document.addEventListener("click",async event=>{
   }
 });
 let activePlatformView="overview";
-let selectedTikTokAccountId="";
+let activeDashboardPlatform="all";
+let selectedDashboardAccountId="";
 let platformAccountsCache=[];
 
 const platformNames={tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"};
@@ -307,10 +318,6 @@ async function loadPlatformOverview(){
     req("/platform-accounts")
   ]);
   platformAccountsCache=accountData.accounts||[];
-  if(!selectedTikTokAccountId){
-    const latestTikTok=platformAccountsCache.find(account=>account.platform==="tiktok"&&account.is_active);
-    if(latestTikTok) selectedTikTokAccountId=String(latestTikTok.id);
-  }
   const summary=overview.summary||{};
   const box=$("platformOverview");
   box.replaceChildren();
@@ -339,6 +346,7 @@ async function loadPlatformOverview(){
     });
   }
   renderPlatformView(activePlatformView,overview,accountData);
+  renderDashboardControls();
 }
 function renderPlatformView(platform,overview,accountData){
   activePlatformView=platform;
@@ -347,6 +355,7 @@ function renderPlatformView(platform,overview,accountData){
     button.classList.toggle("active",button.dataset.platform===platform);
   });
   const box=$("platformContent");box.replaceChildren();
+  renderDashboardControls();
   if(platform==="overview"){
     const by=overview.by_platform||{};
     Object.keys(platformNames).forEach(key=>{
@@ -363,33 +372,17 @@ function renderPlatformView(platform,overview,accountData){
   const title=document.createElement("h3");title.textContent=platformNames[platform];
   box.append(title);
   if(platform==="tiktok"){
-    const controls=document.createElement("div");controls.className="filters";controls.style.margin="12px 0";
-    const select=document.createElement("select");select.id="tiktokAccountSelector";select.setAttribute("aria-label","Selectează contul TikTok");
-    if(!platformAccounts.length){
-      const option=document.createElement("option");option.value="";option.textContent="Niciun cont conectat";option.disabled=true;option.selected=true;select.append(option);
-    }
-    platformAccounts.forEach(account=>{
-      const option=document.createElement("option");option.value=String(account.id);
-      option.textContent=(account.display_name||account.username||account.external_account_id)+" · ID "+account.id;
-      if(String(account.id)===String(selectedTikTokAccountId))option.selected=true;
-      select.append(option);
-    });
-    select.addEventListener("change",async()=>{
-      selectedTikTokAccountId=select.value;
-      try{await loadVideos(false);await loadGrowth();status("Contul TikTok selectat a fost încărcat.","success")}
-      catch(error){status("Nu am putut încărca acest cont: "+error.message,"error")}
-    });
-    controls.append(select);
+    const controls=document.createElement("div");controls.className="actions";controls.style.margin="12px 0";
     const link=document.createElement("a");link.className="btn";link.href="#";link.dataset.oauthPath="/oauth";link.textContent="＋ Conectează alt cont TikTok";
     controls.append(link);box.append(controls);
     const info=document.createElement("div");info.className="platform-meta";
-    info.textContent=platformAccounts.length+" conturi TikTok conectate. Sincronizarea va folosi contul selectat.";
+    info.textContent=platformAccounts.length+" conturi TikTok conectate. Folosește selectorul de cont din Dashboard de performanță pentru a filtra statisticile.";
     box.append(info);
     return;
   }
   const info=document.createElement("p");info.className="platform-meta";
   info.textContent=platformAccounts.length
-    ? "Conturi conectate: "+platformAccounts.length+". Datele sunt agregate în dashboardul general."
+    ? "Conturi conectate: "+platformAccounts.length+". Selectează platforma pentru a vedea statisticile și materialele ei în dashboard."
     : "Nu există încă un cont "+platformNames[platform]+" conectat.";
   box.append(info);
   if(platform==="facebook"){
@@ -467,25 +460,27 @@ function renderStats(){
   $("totalViews").textContent=fmt(v);
   $("totalLikes").textContent=fmt(l);
   $("engagement").textContent=v?pct(interactions/v*100):"—";
-  $("videoSub").textContent=fmt(videos.length)+" videoclipuri salvate în baza de date";
+  $("videoSub").textContent=fmt(videos.length)+" materiale din "+dashboardPlatformLabel(activeDashboardPlatform);
+  $("sync").textContent=activeDashboardPlatform==="all"?"↻ Sincronizează toate platformele":"↻ Sincronizează "+dashboardPlatformLabel(activeDashboardPlatform);
+  $("analyze").disabled=videos.length===0;
 }
 function renderVideos(){
   const q=$("search").value.toLowerCase().trim(),s=$("sort").value;
   const arr=videos.filter(v=>titleOf(v).toLowerCase().includes(q));
   arr.sort((a,b)=>s==="likes"?likes(b)-likes(a):s==="engagement"?rate(b)-rate(a):s==="recent"?new Date(b.create_time||0)-new Date(a.create_time||0):views(b)-views(a));
   const box=$("videos");box.replaceChildren();
-  if(!arr.length){box.innerHTML='<div class="empty">Nu există rezultate. Încearcă altă căutare sau sincronizează TikTok.</div>';return}
+  if(!arr.length){box.innerHTML='<div class="empty">Nu există materiale pentru selecția curentă. Conectează un cont și sincronizează platforma.</div>';return}
   arr.forEach(v=>{
     const card=document.createElement("article");card.className="video";
     if(v.cover_image_url){const img=document.createElement("img");img.className="cover";img.loading="lazy";img.alt="Coperta videoclipului";img.src=v.cover_image_url;img.onerror=()=>img.style.display="none";card.append(img)}
     const body=document.createElement("div");body.className="vbody";
     const title=document.createElement("div");title.className="vtitle";title.textContent=titleOf(v);
-    const meta=document.createElement("div");meta.className="vmeta";meta.textContent=dateOf(v)+" · "+num(v.duration)+" secunde";
+    const meta=document.createElement("div");meta.className="vmeta";meta.textContent=dateOf(v)+(num(v.duration)>0?" · "+num(v.duration)+" secunde":"");
     const metrics=document.createElement("div");metrics.className="metrics";
     [["Vizualizări",views(v)],["Aprecieri",likes(v)],["Comentarii",comments(v)],["Distribuiri",shares(v)]].forEach(([label,n])=>{const m=document.createElement("div");m.className="metric";const b=document.createElement("strong");b.textContent=fmt(n);const t=document.createElement("span");t.textContent=label;m.append(b,t);metrics.append(m)});
     const r=document.createElement("span");r.className="pill";r.textContent="Engagement "+pct(rate(v));
     body.append(title,meta,metrics,r);
-    if(v.share_url){const a=document.createElement("a");a.className="btn secondary";a.style.marginTop="12px";a.href=v.share_url;a.target="_blank";a.rel="noopener noreferrer";a.textContent="Vezi pe TikTok ↗";body.append(a)}
+    if(v.share_url){const a=document.createElement("a");a.className="btn secondary";a.style.marginTop="12px";a.href=v.share_url;a.target="_blank";a.rel="noopener noreferrer";a.textContent="Vezi pe "+dashboardPlatformLabel(v.platform||activeDashboardPlatform)+" ↗";body.append(a)}
     card.append(body);box.append(card);
   });
 }
@@ -504,7 +499,7 @@ function renderChart(){
 }
 function renderInsights(){
   const box=$("insights");box.replaceChildren();
-  if(!videos.length){box.innerHTML='<div class="empty">Nu există date. Sincronizează contul TikTok.</div>';return}
+  if(!videos.length){box.innerHTML='<div class="empty">Nu există date pentru platforma selectată. Conectează și sincronizează un cont.</div>';return}
   const valid=videos.filter(v=>views(v)>0).sort((a,b)=>views(b)-views(a));
   if(!valid.length){box.innerHTML='<div class="empty">Clipurile nu au încă vizualizări disponibile.</div>';return}
   const top=valid[0],threshold=Math.max(100,views(top)*.1);
@@ -521,29 +516,95 @@ function renderInsights(){
   else items.push(["◎","Testează două variante de hook","Publică două clipuri pe subiecte similare, cu începuturi diferite în primele 1–3 secunde. Compară rezultatele după aceeași perioadă."]);
   items.forEach(([ic,t,d])=>{const row=document.createElement("div");row.className="insight";const i=document.createElement("div");i.className="insighticon";i.textContent=ic;const b=document.createElement("div");const h=document.createElement("div");h.className="insighttitle";h.textContent=t;const p=document.createElement("div");p.className="insighttext";p.textContent=d;b.append(h,p);row.append(i,b);box.append(row)});
 }
+function dashboardPlatformLabel(platform){
+  return platform==="all"?"toate platformele":(platformNames[platform]||platform);
+}
+function renderDashboardControls(){
+  const platformSelect=$("dashboardPlatform"),accountSelect=$("dashboardAccount");
+  if(!platformSelect||!accountSelect)return;
+  platformSelect.value=activeDashboardPlatform;
+  const eligible=platformAccountsCache.filter(account=>account.is_active&&(
+    activeDashboardPlatform==="all"||account.platform===activeDashboardPlatform
+  ));
+  accountSelect.replaceChildren();
+  const allOption=document.createElement("option");allOption.value="";
+  allOption.textContent=activeDashboardPlatform==="all"?"Toate conturile":"Toate conturile "+dashboardPlatformLabel(activeDashboardPlatform);
+  accountSelect.append(allOption);
+  eligible.forEach(account=>{
+    const option=document.createElement("option");option.value=String(account.id);
+    option.textContent=(account.display_name||account.username||account.external_account_id)+" · "+platformNames[account.platform];
+    accountSelect.append(option);
+  });
+  if(eligible.some(account=>String(account.id)===String(selectedDashboardAccountId))){
+    accountSelect.value=String(selectedDashboardAccountId);
+  }else{
+    selectedDashboardAccountId="";
+    accountSelect.value="";
+  }
+  $("aiStrategist").style.display=activeDashboardPlatform==="tiktok"?"":"none";
+  const growthPanel=$("growth")?.closest(".panel");
+  if(growthPanel)growthPanel.style.display=activeDashboardPlatform==="tiktok"?"":"none";
+  $("videoSub").textContent="Materiale sincronizate din "+dashboardPlatformLabel(activeDashboardPlatform);
+}
+async function setDashboardPlatform(platform){
+  activeDashboardPlatform=platform;
+  activePlatformView=platform==="all"?"overview":platform;
+  const account=platformAccountsCache.find(item=>String(item.id)===String(selectedDashboardAccountId));
+  if(account&&platform!=="all"&&account.platform!==platform)selectedDashboardAccountId="";
+  document.querySelectorAll(".platform-tab").forEach(button=>{
+    button.classList.toggle("active",button.dataset.platform===activePlatformView);
+  });
+  renderDashboardControls();
+  await loadVideos(false);
+  if(platform==="tiktok"||platform==="all")await loadGrowth();
+  else $("growth").innerHTML='<div class="empty">Istoricul de creștere detaliat este disponibil momentan pentru TikTok.</div>';
+  status("Dashboard actualizat: "+dashboardPlatformLabel(platform)+".","success");
+}
 async function loadVideos(showStatus=true){
-  const query=selectedTikTokAccountId
-    ? "/platform-videos?platform=tiktok&account_id="+encodeURIComponent(selectedTikTokAccountId)
-    : "/platform-videos?platform=tiktok";
-  const d=await req(query);
-  videos=(d.videos||[]).map(video=>({
-    ...video,
-    video_id:video.platform_video_id,
-    create_time:video.created_at,
-    share_url:video.permalink,
-    cover_image_url:video.thumbnail_url,
-    view_count:video.stats?.views??0,
-    like_count:video.stats?.likes??0,
-    comment_count:video.stats?.comments??0,
-    share_count:video.stats?.shares??0
+  let requests=[];
+  if(selectedDashboardAccountId){
+    const account=platformAccountsCache.find(item=>String(item.id)===String(selectedDashboardAccountId));
+    if(!account)throw new Error("Contul selectat nu mai este disponibil.");
+    requests=[{platform:account.platform,accountId:account.id}];
+  }else{
+    const platforms=activeDashboardPlatform==="all"?Object.keys(platformNames):[activeDashboardPlatform];
+    requests=platforms.map(platform=>({platform,accountId:null}));
+  }
+  const responses=await Promise.all(requests.map(async item=>{
+    const params=new URLSearchParams({platform:item.platform});
+    if(item.accountId)params.set("account_id",String(item.accountId));
+    const data=await req("/platform-videos?"+params.toString());
+    return (data.videos||[]).map(video=>({
+      ...video,
+      platform:item.platform,
+      video_id:video.platform_video_id,
+      create_time:video.created_at,
+      share_url:video.permalink,
+      cover_image_url:video.thumbnail_url,
+      view_count:video.stats?.views??0,
+      like_count:video.stats?.likes??0,
+      comment_count:video.stats?.comments??0,
+      share_count:video.stats?.shares??0,
+      duration:video.duration??video.platform_metadata?.duration??null
+    }));
   }));
+  videos=responses.flat();
   renderStats();renderVideos();renderChart();renderInsights();
-  if(showStatus)status(`Date încărcate: ${fmt(videos.length)} videoclipuri din Supabase.`,"success");
+  if(showStatus)status("Date încărcate: "+fmt(videos.length)+" materiale din "+dashboardPlatformLabel(activeDashboardPlatform)+".","success");
 }
 async function loadGrowth(){
   const box=$("growth");
+  if(activeDashboardPlatform!=="tiktok"&&activeDashboardPlatform!=="all"){
+    box.innerHTML='<div class="empty">Istoricul de creștere detaliat este disponibil momentan pentru TikTok.</div>';
+    return;
+  }
+  if(activeDashboardPlatform==="all"){
+    box.innerHTML='<div class="empty">Selectează TikTok pentru a vedea evoluția dintre sincronizări.</div>';
+    return;
+  }
   try{
-    const d=await req("/video-growth"+(selectedTikTokAccountId?"?account_id="+encodeURIComponent(selectedTikTokAccountId):""));
+    const selectedAccount=platformAccountsCache.find(account=>String(account.id)===String(selectedDashboardAccountId)&&account.platform==="tiktok");
+    const d=await req("/video-growth"+(selectedAccount?"?account_id="+encodeURIComponent(selectedAccount.id):""));
     const list=(d.top_by_view_growth||[]).filter(v=>num(v.views_gained)>0).slice(0,6);
     box.replaceChildren();
     if(!list.length){box.innerHTML='<div class="empty">Nu există creșteri detectabile între ultimele două sincronizări. Încearcă din nou peste câteva ore.</div>';return}
@@ -804,6 +865,9 @@ $("generateIdeas").addEventListener("click", async () => {
   $("aiSummary").textContent = "";
 
   try {
+    if(activeDashboardPlatform!=="tiktok"){
+      throw new Error("AI Content Strategist folosește momentan modelul editorial și datele TikTok. Selectează TikTok pentru a genera recomandări fără a amesteca statisticile altor platforme.");
+    }
     const data = await req("/ai-content-strategist", {
       method: "POST",
       headers: {
@@ -830,16 +894,48 @@ $("generateIdeas").addEventListener("click", async () => {
 });
   
 $("sync").addEventListener("click",async()=>{
-  if(busy)return;busyState(true);status("Se sincronizează videoclipurile TikTok și se salvează istoricul…");
-  try{const d=await req("/sync-videos"+(selectedTikTokAccountId?"?account_id="+encodeURIComponent(selectedTikTokAccountId):""));await loadVideos(false);await loadGrowth();status(`Sincronizare reușită: ${fmt(d.synced)} înregistrări procesate în ${fmt(d.pages)} pagini.`,"success")}
-  catch(e){status(e.message+" Dacă TikTok cere reconectare, apasă «Conectează TikTok».","error")}
+  if(busy)return;
+  busyState(true);
+  const selectedAccount=platformAccountsCache.find(account=>String(account.id)===String(selectedDashboardAccountId));
+  const targets=selectedAccount?[selectedAccount.platform]:(activeDashboardPlatform==="all"?Object.keys(platformNames):[activeDashboardPlatform]);
+  const syncPaths={tiktok:"/sync-videos",instagram:"/sync-instagram",facebook:"/sync-facebook",youtube:"/sync-youtube"};
+  const completed=[],failed=[];
+  try{
+    for(const platform of targets){
+      const accounts=platformAccountsCache.filter(account=>account.is_active&&account.platform===platform);
+      const accountTargets=selectedAccount?[selectedAccount]:(platform==="tiktok"?accounts:[null]);
+      if(!accountTargets.length){
+        failed.push(platformNames[platform]+": niciun cont conectat");
+        continue;
+      }
+      let platformSynced=0;
+      for(const account of accountTargets){
+        try{
+          const suffix=account?"?account_id="+encodeURIComponent(account.id):"";
+          const result=await req(syncPaths[platform]+suffix);
+          platformSynced+=Number(result.synced)||0;
+        }catch(error){failed.push((account?.display_name||platformNames[platform])+": "+error.message)}
+      }
+      completed.push(platformNames[platform]+": "+fmt(platformSynced)+" materiale");
+    }
+    await loadPlatformOverview();
+    await loadVideos(false);
+    if(activeDashboardPlatform==="tiktok")await loadGrowth();
+    if(failed.length)status("Sincronizare parțială. Reușite: "+completed.join("; ")+". Probleme: "+failed.join("; "),"error");
+    else status("Sincronizare reușită — "+completed.join("; "),"success");
+  }catch(error){status("Sincronizarea a eșuat: "+error.message,"error")}
   finally{busyState(false)}
 });
-$("analyze").addEventListener("click",async()=>{
-  if(busy)return;busyState(true);status("Se analizează engagementul videoclipurilor…");
-  try{renderAnalysis(await req("/analyze-videos"+(selectedTikTokAccountId?"?account_id="+encodeURIComponent(selectedTikTokAccountId):"")))}
-  catch(e){status("Analiza nu a reușit: "+e.message,"error")}
-  finally{busyState(false)}
+$("analyze").addEventListener("click",()=>{
+  if(!videos.length){status("Nu există materiale de analizat pentru selecția curentă.","error");return}
+  const analyzed=videos.map(video=>({
+    video_id:video.video_id,
+    title:titleOf(video),
+    views:views(video),
+    engagement_rate:views(video)?(likes(video)+comments(video)+shares(video))/views(video)*100:null
+  }));
+  renderAnalysis({videos:analyzed});
+  status("Analiză calculată din "+fmt(videos.length)+" materiale pentru "+dashboardPlatformLabel(activeDashboardPlatform)+".","success");
 });
 $("refreshGrowth").addEventListener("click",async()=>{
   if(busy)return;busyState(true);
@@ -868,11 +964,37 @@ $("platformTabs").addEventListener("click",async event=>{
       renderPlatformView(platform,{by_platform:{[platform]:{videos:data.videos.length}}},accounts);
       if(platform!=="tiktok"&&data.videos.length===0){
         const note=document.createElement("div");note.className="empty";
-        note.textContent="Nu există încă videoclipuri importate pentru "+platformNames[platform]+".";
+        note.textContent="Nu există încă materiale importate pentru "+platformNames[platform]+".";
         $("platformContent").append(note);
       }
     }
-  }catch(error){status("Nu am putut încărca "+platformNames[platform]+": "+error.message,"error")}
+    await setDashboardPlatform(platform==="overview"?"all":platform);
+  }catch(error){status("Nu am putut încărca "+(platformNames[platform]||"platforma selectată")+": "+error.message,"error")}
+});
+$("dashboardPlatform").addEventListener("change",async event=>{
+  const platform=event.target.value;
+  try{
+    await loadPlatformOverview();
+    await setDashboardPlatform(platform);
+  }catch(error){status("Nu am putut schimba platforma: "+error.message,"error")}
+});
+$("dashboardAccount").addEventListener("change",async event=>{
+  selectedDashboardAccountId=event.target.value;
+  const selectedAccount=platformAccountsCache.find(account=>String(account.id)===String(selectedDashboardAccountId));
+  if(selectedAccount){
+    activeDashboardPlatform=selectedAccount.platform;
+    activePlatformView=selectedAccount.platform;
+    $("dashboardPlatform").value=selectedAccount.platform;
+    document.querySelectorAll(".platform-tab").forEach(button=>{
+      button.classList.toggle("active",button.dataset.platform===activePlatformView);
+    });
+  }
+  renderDashboardControls();
+  try{
+    await loadVideos(false);
+    if(activeDashboardPlatform==="tiktok")await loadGrowth();
+    status("Contul selectat a fost încărcat în dashboard.","success");
+  }catch(error){status("Nu am putut încărca acest cont: "+error.message,"error")}
 });
 $("search").addEventListener("input",renderVideos);
 $("sort").addEventListener("change",renderVideos);
