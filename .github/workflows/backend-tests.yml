@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/multi-platform-backend
+      - feature/platform-aware-creator-dashboard
   pull_request:
     branches:
       - main
