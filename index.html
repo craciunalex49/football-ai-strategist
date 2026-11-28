@@ -109,7 +109,7 @@ footer a{color:#81b7ff}
 <header>
   <div class="brand">
     <div class="logo">⚽</div>
-    <div>Football <span>AI Strategist</span><div class="sub">TIKTOK PERFORMANCE STUDIO</div></div>
+    <div>Football <span>AI Strategist</span><div class="sub">MULTI-PLATFORM CREATOR STUDIO</div></div>
   </div>
   <div class="actions"><a class="btn secondary" href="#" data-oauth-path="/oauth">↗ Conectează TikTok</a><button id="logout" class="secondary" style="display:none">Ieșire</button></div>
 </header>
@@ -980,6 +980,16 @@ $("dashboardPlatform").addEventListener("change",async event=>{
 });
 $("dashboardAccount").addEventListener("change",async event=>{
   selectedDashboardAccountId=event.target.value;
+  const selectedAccount=platformAccountsCache.find(account=>String(account.id)===String(selectedDashboardAccountId));
+  if(selectedAccount){
+    activeDashboardPlatform=selectedAccount.platform;
+    activePlatformView=selectedAccount.platform;
+    $("dashboardPlatform").value=selectedAccount.platform;
+    document.querySelectorAll(".platform-tab").forEach(button=>{
+      button.classList.toggle("active",button.dataset.platform===activePlatformView);
+    });
+  }
+  renderDashboardControls();
   try{
     await loadVideos(false);
     if(activeDashboardPlatform==="tiktok")await loadGrowth();
