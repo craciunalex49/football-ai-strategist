@@ -65,7 +65,7 @@ For Instagram, configure the Instagram API with Instagram Login product and regi
 
 For YouTube, enable YouTube Data API v3 in Google Cloud, create a Web application OAuth client, and register the exact callback URI `https://football-ai-strategist-api.onrender.com/auth/youtube/callback`. The requested scope is read-only. Add the same redirect URI to the OAuth client configuration.
 
-Use `.env.example` as the environment-variable checklist. Keep all secrets on the backend host. Set `DASHBOARD_ACCESS_PASSWORD` and `SESSION_SECRET` in Render before opening the dashboard; the browser uses a signed, HttpOnly, Secure session cookie. API routes are protected except health checks, login, and OAuth callbacks. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
+Use `.env.example` as the environment-variable checklist. Keep all secrets on the backend host. Set `DASHBOARD_ACCESS_PASSWORD` and `SESSION_SECRET` in Render before opening the dashboard; the browser uses a signed bearer session held only in sessionStorage for the current browser tab. This avoids third-party-cookie blocking between GitHub Pages and the Render API. API routes are protected except health checks, login, and OAuth callbacks. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
 
 ## Tests
 
