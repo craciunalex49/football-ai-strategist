@@ -15,7 +15,7 @@ const allowedOrigin = "https://craciunalex49.github.io";
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   res.setHeader("Access-Control-Allow-Credentials", "true");
 
   if (req.method === "OPTIONS") {
@@ -48,25 +48,17 @@ app.post("/auth/login", (req, res) => {
     return res.status(401).json({ success: false, error: "Parolă incorectă." });
   }
   loginFailures.delete(clientKey);
-  res.setHeader("Set-Cookie",
-    SESSION_COOKIE_NAME + "=" + encodeURIComponent(createDashboardSession()) +
-    "; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=" + SESSION_DURATION_SECONDS
-  );
-  return res.json({ success: true });
+  const token = createDashboardSession();
+  return res.json({ success: true, token });
 });
 
 app.get("/auth/session", (req, res) => {
-  const cookieHeader = req.headers.cookie || "";
-  const cookie = cookieHeader.split(";").map(part => part.trim())
-    .find(part => part.startsWith(SESSION_COOKIE_NAME + "="));
-  const token = cookie ? decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1)) : "";
+  const authorization = req.headers.authorization || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   return res.json({ success: true, authenticated: isValidDashboardSession(token) });
 });
 
 app.post("/auth/logout", (req, res) => {
-  res.setHeader("Set-Cookie",
-    SESSION_COOKIE_NAME + "=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0"
-  );
   return res.json({ success: true });
 });
 
@@ -127,10 +119,13 @@ function dashboardAuth(req, res, next) {
     });
   }
 
+  const authorization = req.headers.authorization || "";
+  const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   const cookieHeader = req.headers.cookie || "";
   const cookie = cookieHeader.split(";").map(part => part.trim())
     .find(part => part.startsWith(SESSION_COOKIE_NAME + "="));
-  const token = cookie ? decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1)) : "";
+  const cookieToken = cookie ? decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1)) : "";
+  const token = bearerToken || cookieToken;
   if (!isValidDashboardSession(token)) {
     return res.status(401).json({ success: false, error: "Authentication required." });
   }
