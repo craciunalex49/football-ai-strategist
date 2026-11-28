@@ -28,6 +28,7 @@ The original TikTok tables remain in place for backward compatibility while the 
 
 ## Backend endpoints
 
+- `GET /platform-health`: check availability of all six unified Supabase tables.
 - `GET /platform-accounts`: list connected platform accounts (no tokens returned).
 - `GET /platform-overview`: aggregate connected accounts, videos and latest saved metrics.
 - `GET /platform-videos?platform=tiktok`: list normalized videos and their latest saved metrics.
@@ -45,7 +46,7 @@ Existing deployment variables remain required as applicable:
 - `SUPABASE_URL`
 - `SUPABASE_SECRET_KEY`
 - `TOKEN_ENCRYPTION_KEY` — exactly 64 hexadecimal characters (32 bytes).
-- Existing TikTok OAuth variables: `CLIENT_KEY`, `CLIENT_SECRET`, `REDIRECT_URI`, `SESSION_SECRET`.
+- TikTok OAuth variables: `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REDIRECT_URI`, `SESSION_SECRET`.
 
 Keep all secrets on the backend host. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
 
