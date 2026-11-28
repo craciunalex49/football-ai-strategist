@@ -646,37 +646,39 @@ app.get("/auth/instagram/callback", async (req, res) => {
     longUrl.searchParams.set("fb_exchange_token", shortToken.access_token);
     const longResponse = await fetch(longUrl.toString());
     const longToken = await longResponse.json();
-    if (!longResponse.ok || !longToken.access_token) {
+    if (!longResponse.ok || !longToken.access_token ||
+        !Number.isFinite(Number(longToken.expires_in)) || Number(longToken.expires_in) <= 0) {
       console.error("Instagram Facebook long-lived token exchange failed:", longResponse.status);
-      return res.status(502).send("Could not obtain a long-lived Facebook user token for Instagram.");
+      return res.status(502).send("Could not obtain a valid long-lived Facebook user token for Instagram.");
     }
 
-    const pagesUrl = new URL(FACEBOOK_GRAPH_URL + "/me/accounts");
-    pagesUrl.searchParams.set("fields", "id,name,access_token,instagram_business_account{id,username}");
+    const linkedAccounts = [];
+    let pagesUrl = new URL(FACEBOOK_GRAPH_URL + "/me/accounts");
+    pagesUrl.searchParams.set("fields", "id,name,instagram_business_account{id,username}");
     pagesUrl.searchParams.set("limit", "100");
     pagesUrl.searchParams.set("access_token", longToken.access_token);
-    const pagesResponse = await fetch(pagesUrl.toString());
-    const pagesResult = await pagesResponse.json();
-    if (!pagesResponse.ok) {
-      console.error("Instagram linked Page lookup failed:", pagesResult.error?.message || pagesResult.error?.code);
-      return res.status(502).send("Could not retrieve Facebook Pages and linked Instagram professional accounts.");
+    for (let pageNumber = 0; pagesUrl && pageNumber < 20; pageNumber += 1) {
+      const pagesResponse = await fetch(pagesUrl.toString());
+      const pagesResult = await pagesResponse.json();
+      if (!pagesResponse.ok) {
+        console.error("Instagram linked Page lookup failed:", pagesResult.error?.message || pagesResult.error?.code);
+        return res.status(502).send("Could not retrieve Facebook Pages and linked Instagram professional accounts.");
+      }
+      linkedAccounts.push(...(pagesResult.data || [])
+        .filter(page => page.instagram_business_account?.id)
+        .map(page => ({
+          instagram: page.instagram_business_account,
+          pageName: page.name || String(page.id)
+        })));
+      pagesUrl = pagesResult.paging?.next ? new URL(pagesResult.paging.next) : null;
     }
-
-    const linkedAccounts = (pagesResult.data || [])
-      .filter(page => page.instagram_business_account?.id)
-      .map(page => ({
-        instagram: page.instagram_business_account,
-        pageName: page.name || String(page.id)
-      }));
 
     if (!linkedAccounts.length) {
       return res.status(400).send("No Instagram professional account linked to a Facebook Page was found. Link an Instagram Business or Creator account to a Facebook Page and try again.");
     }
 
     let savedCount = 0;
-    const expiresAt = longToken.expires_in
-      ? Date.now() + Number(longToken.expires_in) * 1000
-      : null;
+    const expiresAt = Date.now() + Number(longToken.expires_in) * 1000;
 
     for (const linked of linkedAccounts) {
       const instagram = linked.instagram;
@@ -780,7 +782,8 @@ app.get("/sync-instagram", async (req, res) => {
               views: row.platform_metadata.views,
               likes: row.platform_metadata.likes,
               comments: row.platform_metadata.comments,
-              shares: 0,
+              shares: row.platform_metadata.shares,
+              saves: row.platform_metadata.saves,
               metrics_extra: { platform: "instagram", media_type: row.platform_metadata.media_type, saves: row.platform_metadata.saves, shares: row.platform_metadata.shares }
             };
           });
