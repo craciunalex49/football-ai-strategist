@@ -118,3 +118,22 @@ test("rejects invalid account IDs and empty access tokens", async () => {
     /non-empty access token/
   );
 });
+
+test("preserves an existing refresh token when reauthorization omits one", async () => {
+  const mock = createMockSupabase({
+    selectedData: { refresh_token_encrypted: "encrypted:existing-refresh" }
+  });
+  const store = createPlatformTokenStore({
+    supabase: mock.client,
+    encryptToken,
+    decryptToken
+  });
+
+  await store.save({
+    platformAccountId: 14,
+    accessToken: "new-access"
+  });
+
+  const [values] = mock.calls.upsert[0];
+  assert.equal(values.refresh_token_encrypted, "encrypted:existing-refresh");
+});
