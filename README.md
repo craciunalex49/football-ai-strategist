@@ -29,6 +29,9 @@ The original TikTok tables remain in place for backward compatibility while the 
 ## Backend endpoints
 
 - `GET /platform-health`: check availability of all six unified Supabase tables.
+- `POST /auth/login`, `GET /auth/session`, `POST /auth/logout`: private dashboard session.
+- `GET /oauth/facebook` and `GET /auth/facebook/callback`: Facebook Pages OAuth.
+- `GET /sync-facebook`: import Facebook Page videos and available metrics.
 - `GET /oauth/instagram` and `GET /auth/instagram/callback`: Instagram professional-account OAuth.
 - `GET /sync-instagram`: import Instagram media and available engagement metrics.
 - `GET /oauth/youtube` and `GET /auth/youtube/callback`: YouTube read-only OAuth.
@@ -41,7 +44,7 @@ The original TikTok tables remain in place for backward compatibility while the 
 - `GET /videos`: retrieve TikTok videos for the most recently connected account (or `?account_id=<id>`).
 - `GET /sync-videos`: sync TikTok videos for the most recently connected account (or `?account_id=<id>`).
 
-The dashboard includes a unified overview, platform navigation and a TikTok account selector. YouTube OAuth and video/statistics sync are implemented but require Google Cloud credentials before live testing. Instagram professional-account OAuth and media sync are implemented but require Meta/Instagram app credentials and a Business or Creator account. Facebook Page integration still requires Meta app credentials, approved permissions and its own sync implementation. Instagram Login is limited to professional Business/Creator accounts. The current basic permission requests media metadata and available likes/comments; some metrics such as views are not returned for every media type or login path, so missing values remain zero/empty rather than being estimated. The dashboard intentionally does not display fabricated data.
+The dashboard includes a password-protected login, unified overview, platform navigation and a TikTok account selector. YouTube OAuth and video/statistics sync are implemented but require Google Cloud credentials before live testing. Instagram professional-account OAuth and media sync are implemented but require Meta/Instagram app credentials and a Business or Creator account. Facebook Pages OAuth and video sync are implemented but require Meta app credentials and approved permissions before live testing. Instagram Login is limited to professional Business/Creator accounts. The current basic permission requests media metadata and available likes/comments; some metrics such as views are not returned for every media type or login path, so missing values remain zero/empty rather than being estimated. The dashboard intentionally does not display fabricated data.
 
 ## Required backend environment variables
 
@@ -51,14 +54,18 @@ Existing deployment variables remain required as applicable:
 - `SUPABASE_SECRET_KEY`
 - `TOKEN_ENCRYPTION_KEY` — exactly 64 hexadecimal characters (32 bytes).
 - TikTok OAuth variables: `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REDIRECT_URI`, `SESSION_SECRET`.
+- Dashboard access: `DASHBOARD_ACCESS_PASSWORD` (choose a long, unique password).
+- Facebook OAuth variables: `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `FACEBOOK_REDIRECT_URI`.
 - Instagram OAuth variables: `INSTAGRAM_CLIENT_ID`, `INSTAGRAM_CLIENT_SECRET`, `INSTAGRAM_REDIRECT_URI`.
 - YouTube OAuth variables: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI`.
+
+For Facebook, configure Facebook Login in a Meta app and register `https://football-ai-strategist-api.onrender.com/auth/facebook/callback` as a valid OAuth redirect URI. The integration requests `pages_show_list`, `pages_read_engagement`, and `pages_read_user_content` and imports Pages that the authorizing user can access. Meta App Review/Advanced Access may be required before accounts outside app roles can connect. The current integration is read-only and targets Facebook Pages, not personal profiles.
 
 For Instagram, configure the Instagram API with Instagram Login product and register the exact callback URI `https://football-ai-strategist-api.onrender.com/auth/instagram/callback`. The integration requests `instagram_business_basic`; the API is for professional Business/Creator accounts, not personal consumer accounts.
 
 For YouTube, enable YouTube Data API v3 in Google Cloud, create a Web application OAuth client, and register the exact callback URI `https://football-ai-strategist-api.onrender.com/auth/youtube/callback`. The requested scope is read-only. Add the same redirect URI to the OAuth client configuration.
 
-Use `.env.example` as the environment-variable checklist. Keep all secrets on the backend host. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
+Use `.env.example` as the environment-variable checklist. Keep all secrets on the backend host. Set `DASHBOARD_ACCESS_PASSWORD` and `SESSION_SECRET` in Render before opening the dashboard; the browser uses a signed, HttpOnly, Secure session cookie. API routes are protected except health checks, login, and OAuth callbacks. Never expose the Supabase secret key, TikTok client secret or token encryption key in the frontend or repository.
 
 ## Tests
 
