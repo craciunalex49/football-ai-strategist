@@ -917,7 +917,7 @@ app.get("/sync-facebook", async (req, res) => {
   }
   try {
     let accountQuery = supabase.from("platform_accounts")
-      .select("id, external_account_id")
+      .select("id, external_account_id, display_name")
       .eq("platform", "facebook")
       .eq("is_active", true);
     if (req.query.account_id !== undefined) {
@@ -932,41 +932,82 @@ app.get("/sync-facebook", async (req, res) => {
     if (!accounts?.length) return res.status(404).json({ success: false, error: "No connected Facebook Page found." });
 
     let totalSynced = 0;
+    let totalPostsScanned = 0;
+    let totalVideoPostsFound = 0;
     for (const account of accounts) {
       const accessToken = await facebookTokenProvider.getAccessToken(account.id);
-      const pageUrl = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/videos");
-      pageUrl.searchParams.set("fields", "id,description,created_time,permalink_url,picture,views,likes.limit(0).summary(true),comments.limit(0).summary(true)");
-      pageUrl.searchParams.set("limit", "50");
-      pageUrl.searchParams.set("access_token", accessToken);
-      let nextUrl = pageUrl;
-      for (let pageNumber = 0; nextUrl && pageNumber < 100; pageNumber += 1) {
+      const postsUrl = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/published_posts");
+      postsUrl.searchParams.set(
+        "fields",
+        "id,message,created_time,permalink_url,status_type,full_picture,attachments{media_type,type,url,target,media},shares,reactions.limit(0).summary(true),comments.limit(0).summary(true)"
+      );
+      postsUrl.searchParams.set("limit", "100");
+      postsUrl.searchParams.set("access_token", accessToken);
+
+      let nextUrl = postsUrl;
+      for (let pageNumber = 0; nextUrl && pageNumber < 20; pageNumber += 1) {
         const response = await fetch(nextUrl.toString());
         const result = await response.json();
         if (!response.ok) {
-          console.error("Facebook video listing failed:", result.error?.message || result.error?.code);
-          throw new Error("Facebook Page video request failed. Check Page permissions.");
+          console.error("Facebook published posts request failed:", {
+            pageId: account.external_account_id,
+            status: response.status,
+            code: result.error?.code,
+            subcode: result.error?.error_subcode,
+            message: result.error?.message
+          });
+          throw new Error(
+            result.error?.code === 10 || result.error?.code === 200
+              ? "Meta nu permite citirea postărilor paginii cu permisiunile actuale. Verifică pages_read_engagement și accesul la Page."
+              : "Facebook Page posts request failed. Check backend logs."
+          );
         }
 
-        const rows = (result.data || []).map(video => ({
-          platform_account_id: account.id,
-          platform_video_id: String(video.id),
-          title: (video.description || "Facebook video").slice(0, 250),
-          description: video.description || null,
-          created_at: video.created_time || null,
-          permalink: video.permalink_url || null,
-          thumbnail_url: video.picture || null,
-          platform_metadata: {
-            views: Number(video.views || 0),
-            likes: Number(video.likes?.summary?.total_count || 0),
-            comments: Number(video.comments?.summary?.total_count || 0)
-          }
-        }));
+        const posts = Array.isArray(result.data) ? result.data : [];
+        totalPostsScanned += posts.length;
+        const videoPosts = posts.filter(post => {
+          const attachments = post.attachments?.data || [];
+          const isVideoStatus = String(post.status_type || "").toLowerCase().includes("video");
+          const hasVideoAttachment = attachments.some(attachment => {
+            const type = String(attachment.media_type || attachment.type || "").toLowerCase();
+            return type.includes("video") || type.includes("reel");
+          });
+          return isVideoStatus || hasVideoAttachment;
+        });
+        totalVideoPostsFound += videoPosts.length;
+
+        const rows = videoPosts.map(post => {
+          const attachment = (post.attachments?.data || []).find(item => {
+            const type = String(item.media_type || item.type || "").toLowerCase();
+            return type.includes("video") || type.includes("reel");
+          }) || (post.attachments?.data || [])[0] || {};
+          const media = attachment.media || {};
+          const image = media.image || {};
+          return {
+            platform_account_id: account.id,
+            platform_video_id: String(post.id),
+            title: (post.message || attachment.title || "Facebook video").slice(0, 250),
+            description: post.message || null,
+            created_at: post.created_time || null,
+            permalink: post.permalink_url || attachment.url || attachment.target?.url || null,
+            thumbnail_url: image.src || media.thumbnail_url || post.full_picture || null,
+            platform_metadata: {
+              views: 0,
+              likes: Number(post.reactions?.summary?.total_count || 0),
+              comments: Number(post.comments?.summary?.total_count || 0),
+              shares: Number(post.shares?.count || 0),
+              metrics_note: "Facebook published-post endpoint does not expose a universal video view count."
+            }
+          };
+        });
+
         if (rows.length) {
           const { data: saved, error: saveError } = await supabase
             .from("social_videos")
             .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
             .select("id, platform_video_id");
           if (saveError || !saved) throw new Error("Could not save Facebook videos.");
+
           const byId = new Map(rows.map(row => [row.platform_video_id, row]));
           const history = saved.map(item => {
             const row = byId.get(item.platform_video_id);
@@ -975,8 +1016,12 @@ app.get("/sync-facebook", async (req, res) => {
               views: row.platform_metadata.views,
               likes: row.platform_metadata.likes,
               comments: row.platform_metadata.comments,
-              shares: 0,
-              metrics_extra: { platform: "facebook" }
+              shares: row.platform_metadata.shares,
+              metrics_extra: {
+                platform: "facebook",
+                views_available: false,
+                metrics_note: row.platform_metadata.metrics_note
+              }
             };
           });
           const { error: historyError } = await supabase.from("social_stats_history").insert(history);
@@ -986,10 +1031,17 @@ app.get("/sync-facebook", async (req, res) => {
         nextUrl = result.paging?.next ? new URL(result.paging.next) : null;
       }
     }
-    return res.json({ success: true, synced: totalSynced, accounts: accounts.length });
+    return res.json({
+      success: true,
+      synced: totalSynced,
+      accounts: accounts.length,
+      posts_scanned: totalPostsScanned,
+      video_posts_found: totalVideoPostsFound,
+      note: "Facebook Reels are not included by the Page published_posts endpoint; video view counts are not exposed consistently by this endpoint."
+    });
   } catch (err) {
     console.error("Facebook sync failed:", err.message);
-    return res.status(500).json({ success: false, error: "Facebook synchronization failed." });
+    return res.status(500).json({ success: false, error: err.message || "Facebook synchronization failed." });
   }
 });
 
