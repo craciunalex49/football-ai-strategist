@@ -208,6 +208,22 @@ const instagramTokenProvider = tokenStore
     })
   : null;
 
+const FACEBOOK_APP_ID = process.env.FACEBOOK_APP_ID;
+const FACEBOOK_APP_SECRET = process.env.FACEBOOK_APP_SECRET;
+const FACEBOOK_REDIRECT_URI = process.env.FACEBOOK_REDIRECT_URI;
+const FACEBOOK_GRAPH_VERSION = "v27.0";
+const FACEBOOK_GRAPH_URL = "https://graph.facebook.com/" + FACEBOOK_GRAPH_VERSION;
+const pendingFacebookStates = new Map();
+
+const facebookTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async () => {
+        throw new Error("Facebook Page token requires reconnection.");
+      }
+    })
+  : null;
+
 const YOUTUBE_CLIENT_ID = process.env.YOUTUBE_CLIENT_ID;
 const YOUTUBE_CLIENT_SECRET = process.env.YOUTUBE_CLIENT_SECRET;
 const YOUTUBE_REDIRECT_URI = process.env.YOUTUBE_REDIRECT_URI;
@@ -769,6 +785,216 @@ app.get("/sync-instagram", async (req, res) => {
   } catch (err) {
     console.error("Instagram sync failed:", err.message);
     return res.status(500).json({ success: false, error: "Instagram synchronization failed." });
+  }
+});
+
+app.get("/oauth/facebook", (req, res) => {
+  if (!FACEBOOK_APP_ID || !FACEBOOK_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("Facebook OAuth is not configured on the backend.");
+  }
+  const stateValue = crypto.randomBytes(32).toString("hex");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  pendingFacebookStates.set(stateValue, Date.now());
+  for (const [key, createdAt] of pendingFacebookStates) {
+    if (Date.now() - createdAt > 10 * 60 * 1000) pendingFacebookStates.delete(key);
+  }
+
+  const url = new URL("https://www.facebook.com/" + FACEBOOK_GRAPH_VERSION + "/dialog/oauth");
+  url.searchParams.set("client_id", FACEBOOK_APP_ID);
+  url.searchParams.set("redirect_uri", FACEBOOK_REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "pages_show_list,pages_read_engagement,pages_read_user_content");
+  url.searchParams.set("state", stateValue + "." + signature);
+  return res.redirect(url.toString());
+});
+
+app.get("/auth/facebook/callback", async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  if (error) return res.status(400).send("Facebook authorization failed: " + String(error_description || error));
+  if (typeof code !== "string" || typeof state !== "string") {
+    return res.status(400).send("Missing Facebook authorization response.");
+  }
+  if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET || !FACEBOOK_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("Facebook OAuth backend configuration is incomplete.");
+  }
+
+  const separator = state.lastIndexOf(".");
+  const stateValue = state.slice(0, separator);
+  const suppliedSignature = state.slice(separator + 1);
+  const createdAt = pendingFacebookStates.get(stateValue);
+  if (separator < 1 || !createdAt || Date.now() - createdAt > 10 * 60 * 1000) {
+    pendingFacebookStates.delete(stateValue);
+    return res.status(400).send("Facebook OAuth state expired. Please try again.");
+  }
+  const expectedSignature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  const supplied = Buffer.from(suppliedSignature);
+  const expected = Buffer.from(expectedSignature);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    pendingFacebookStates.delete(stateValue);
+    return res.status(400).send("Facebook OAuth state validation failed.");
+  }
+  pendingFacebookStates.delete(stateValue);
+
+  try {
+    const exchangeUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
+    exchangeUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
+    exchangeUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
+    exchangeUrl.searchParams.set("redirect_uri", FACEBOOK_REDIRECT_URI);
+    exchangeUrl.searchParams.set("code", code);
+    const shortResponse = await fetch(exchangeUrl.toString());
+    const shortToken = await shortResponse.json();
+    if (!shortResponse.ok || !shortToken.access_token) {
+      console.error("Facebook code exchange failed:", shortResponse.status);
+      return res.status(502).send("Could not exchange the Facebook authorization code.");
+    }
+
+    const longUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
+    longUrl.searchParams.set("grant_type", "fb_exchange_token");
+    longUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
+    longUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
+    longUrl.searchParams.set("fb_exchange_token", shortToken.access_token);
+    const longResponse = await fetch(longUrl.toString());
+    const longToken = await longResponse.json();
+    if (!longResponse.ok || !longToken.access_token) {
+      console.error("Facebook long-lived token exchange failed:", longResponse.status);
+      return res.status(502).send("Could not obtain a long-lived Facebook token.");
+    }
+
+    const pages = [];
+    let nextUrl = new URL(FACEBOOK_GRAPH_URL + "/me/accounts");
+    nextUrl.searchParams.set("fields", "id,name,access_token,category,tasks");
+    nextUrl.searchParams.set("limit", "100");
+    nextUrl.searchParams.set("access_token", longToken.access_token);
+    for (let pageNumber = 0; nextUrl && pageNumber < 20; pageNumber += 1) {
+      const pagesResponse = await fetch(nextUrl.toString());
+      const pageData = await pagesResponse.json();
+      if (!pagesResponse.ok) {
+        console.error("Facebook Page listing failed:", pagesResponse.error?.message || pagesResponse.error?.code);
+        return res.status(502).send("Could not list the Facebook Pages available to this account.");
+      }
+      pages.push(...(pageData.data || []));
+      nextUrl = pageData.paging?.next ? new URL(pageData.paging.next) : null;
+    }
+
+    if (!pages.length) {
+      return res.status(400).send("No Facebook Pages were granted to this app. Check pages_show_list permission.");
+    }
+
+    let savedCount = 0;
+    for (const page of pages) {
+      if (!page.id || !page.access_token) continue;
+      const { data: account, error: accountError } = await supabase
+        .from("platform_accounts")
+        .upsert({
+          platform: "facebook",
+          external_account_id: String(page.id),
+          username: String(page.id),
+          display_name: page.name || String(page.id),
+          account_type: "page",
+          connected_at: new Date().toISOString(),
+          is_active: true,
+          updated_at: new Date().toISOString()
+        }, { onConflict: "platform,external_account_id" })
+        .select("id")
+        .single();
+      if (accountError || !account) throw new Error("Could not save Facebook Page account.");
+      await tokenStore.save({
+        platformAccountId: account.id,
+        accessToken: page.access_token,
+        refreshToken: null,
+        expiresAt: null,
+        scopes: "pages_show_list,pages_read_engagement,pages_read_user_content"
+      });
+      savedCount += 1;
+    }
+
+    if (!savedCount) throw new Error("No Facebook Page access tokens were returned.");
+    return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=facebook");
+  } catch (err) {
+    console.error("Facebook OAuth callback failed:", err.message);
+    return res.status(500).send("Facebook authorization failed. Check backend logs.");
+  }
+});
+
+app.get("/sync-facebook", async (req, res) => {
+  if (!supabase || !facebookTokenProvider) {
+    return res.status(503).json({ success: false, error: "Facebook integration is not configured." });
+  }
+  try {
+    let accountQuery = supabase.from("platform_accounts")
+      .select("id, external_account_id")
+      .eq("platform", "facebook")
+      .eq("is_active", true);
+    if (req.query.account_id !== undefined) {
+      const accountId = Number(req.query.account_id);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    if (!accounts?.length) return res.status(404).json({ success: false, error: "No connected Facebook Page found." });
+
+    let totalSynced = 0;
+    for (const account of accounts) {
+      const accessToken = await facebookTokenProvider.getAccessToken(account.id);
+      const pageUrl = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/videos");
+      pageUrl.searchParams.set("fields", "id,description,created_time,permalink_url,picture,views,likes.limit(0).summary(true),comments.limit(0).summary(true)");
+      pageUrl.searchParams.set("limit", "50");
+      pageUrl.searchParams.set("access_token", accessToken);
+      let nextUrl = pageUrl;
+      for (let pageNumber = 0; nextUrl && pageNumber < 100; pageNumber += 1) {
+        const response = await fetch(nextUrl.toString());
+        const result = await response.json();
+        if (!response.ok) {
+          console.error("Facebook video listing failed:", result.error?.message || result.error?.code);
+          throw new Error("Facebook Page video request failed. Check Page permissions.");
+        }
+
+        const rows = (result.data || []).map(video => ({
+          platform_account_id: account.id,
+          platform_video_id: String(video.id),
+          title: (video.description || "Facebook video").slice(0, 250),
+          description: video.description || null,
+          created_at: video.created_time || null,
+          permalink: video.permalink_url || null,
+          thumbnail_url: video.picture || null,
+          platform_metadata: {
+            views: Number(video.views || 0),
+            likes: Number(video.likes?.summary?.total_count || 0),
+            comments: Number(video.comments?.summary?.total_count || 0)
+          }
+        }));
+        if (rows.length) {
+          const { data: saved, error: saveError } = await supabase
+            .from("social_videos")
+            .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
+            .select("id, platform_video_id");
+          if (saveError || !saved) throw new Error("Could not save Facebook videos.");
+          const byId = new Map(rows.map(row => [row.platform_video_id, row]));
+          const history = saved.map(item => {
+            const row = byId.get(item.platform_video_id);
+            return {
+              social_video_id: item.id,
+              views: row.platform_metadata.views,
+              likes: row.platform_metadata.likes,
+              comments: row.platform_metadata.comments,
+              shares: 0,
+              metrics_extra: { platform: "facebook" }
+            };
+          });
+          const { error: historyError } = await supabase.from("social_stats_history").insert(history);
+          if (historyError) throw new Error("Could not save Facebook video statistics.");
+          totalSynced += saved.length;
+        }
+        nextUrl = result.paging?.next ? new URL(result.paging.next) : null;
+      }
+    }
+    return res.json({ success: true, synced: totalSynced, accounts: accounts.length });
+  } catch (err) {
+    console.error("Facebook sync failed:", err.message);
+    return res.status(500).json({ success: false, error: "Facebook synchronization failed." });
   }
 });
 
