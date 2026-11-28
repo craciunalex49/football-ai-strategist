@@ -16,6 +16,7 @@ app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Credentials", "true");
 
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
@@ -25,6 +26,43 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: "100kb" }));
+app.post("/auth/login", (req, res) => {
+  if (!DASHBOARD_ACCESS_PASSWORD || !SESSION_SECRET) {
+    return res.status(503).json({ success: false, error: "Dashboard authentication is not configured." });
+  }
+  if (req.headers.origin && req.headers.origin !== allowedOrigin) {
+    return res.status(403).json({ success: false, error: "Origin not allowed." });
+  }
+  const supplied = Buffer.from(String(req.body?.password || ""));
+  const expected = Buffer.from(DASHBOARD_ACCESS_PASSWORD);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    return res.status(401).json({ success: false, error: "Parolă incorectă." });
+  }
+  res.setHeader("Set-Cookie",
+    SESSION_COOKIE_NAME + "=" + encodeURIComponent(createDashboardSession()) +
+    "; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=" + SESSION_DURATION_SECONDS
+  );
+  return res.json({ success: true });
+});
+
+app.get("/auth/session", (req, res) => {
+  const cookieHeader = req.headers.cookie || "";
+  const cookie = cookieHeader.split(";").map(part => part.trim())
+    .find(part => part.startsWith(SESSION_COOKIE_NAME + "="));
+  const token = cookie ? decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1)) : "";
+  return res.json({ success: true, authenticated: isValidDashboardSession(token) });
+});
+
+app.post("/auth/logout", (req, res) => {
+  res.setHeader("Set-Cookie",
+    SESSION_COOKIE_NAME + "=; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=0"
+  );
+  return res.json({ success: true });
+});
+
+
+app.use(dashboardAuth);
+
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_KEY = process.env.TIKTOK_CLIENT_KEY;
@@ -32,6 +70,64 @@ const CLIENT_SECRET = process.env.TIKTOK_CLIENT_SECRET;
 const REDIRECT_URI = process.env.TIKTOK_REDIRECT_URI;
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const TOKEN_ENCRYPTION_KEY = process.env.TOKEN_ENCRYPTION_KEY;
+const DASHBOARD_ACCESS_PASSWORD = process.env.DASHBOARD_ACCESS_PASSWORD;
+const SESSION_COOKIE_NAME = "fas_session";
+const SESSION_DURATION_SECONDS = 7 * 24 * 60 * 60;
+
+function createDashboardSession() {
+  const payload = Buffer.from(JSON.stringify({
+    exp: Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS
+  })).toString("base64url");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  return payload + "." + signature;
+}
+
+function isValidDashboardSession(token) {
+  if (!SESSION_SECRET || typeof token !== "string") return false;
+  const separator = token.lastIndexOf(".");
+  if (separator < 1) return false;
+  const payload = token.slice(0, separator);
+  const supplied = Buffer.from(token.slice(separator + 1));
+  const expected = Buffer.from(
+    crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url")
+  );
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) return false;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return Number.isFinite(data.exp) && data.exp > Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
+  }
+}
+
+function dashboardAuth(req, res, next) {
+  const publicPaths = new Set([
+    "/health", "/supabase-health", "/auth/session", "/auth/login",
+    "/auth/callback", "/auth/instagram/callback", "/auth/youtube/callback"
+  ]);
+  if (publicPaths.has(req.path)) return next();
+
+  if (!DASHBOARD_ACCESS_PASSWORD || !SESSION_SECRET) {
+    return res.status(503).json({
+      success: false,
+      error: "Dashboard authentication is not configured. Set DASHBOARD_ACCESS_PASSWORD and SESSION_SECRET."
+    });
+  }
+
+  const cookieHeader = req.headers.cookie || "";
+  const cookie = cookieHeader.split(";").map(part => part.trim())
+    .find(part => part.startsWith(SESSION_COOKIE_NAME + "="));
+  const token = cookie ? decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1)) : "";
+  if (!isValidDashboardSession(token)) {
+    return res.status(401).json({ success: false, error: "Authentication required." });
+  }
+
+  if (req.headers.origin && req.headers.origin !== allowedOrigin) {
+    return res.status(403).json({ success: false, error: "Origin not allowed." });
+  }
+  next();
+}
+
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
