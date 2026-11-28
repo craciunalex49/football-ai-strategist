@@ -798,7 +798,7 @@ app.get("/oauth/facebook", (req, res) => {
   url.searchParams.set("client_id", FACEBOOK_APP_ID);
   url.searchParams.set("redirect_uri", FACEBOOK_REDIRECT_URI);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", "pages_show_list,pages_read_engagement,pages_read_user_content");
+  url.searchParams.set("scope", "pages_show_list,pages_read_engagement");
   url.searchParams.set("state", stateValue + "." + signature);
   return res.json({ authorization_url: url.toString() });
 });
@@ -898,7 +898,7 @@ app.get("/auth/facebook/callback", async (req, res) => {
         accessToken: page.access_token,
         refreshToken: null,
         expiresAt: null,
-        scopes: "pages_show_list,pages_read_engagement,pages_read_user_content"
+        scopes: "pages_show_list,pages_read_engagement"
       });
       savedCount += 1;
     }
