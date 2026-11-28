@@ -98,7 +98,7 @@ input,select{padding:10px 11px;border:1px solid #2b405b;border-radius:10px;backg
 .account-chip{font-size:11px;padding:7px 10px;border:1px solid #294463;border-radius:30px;background:#102137;color:#c5d4e7}
 @media(max-width:680px){.platform-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
-footer{text-align:center;padding:24px;color:#6e829c;font-size:12px;border-top:1px solid #1b2b40}
+body:not(.authenticated) main>*:not(#loginPanel){display:none!important}body:not(.authenticated) header .btn,body.authenticated #loginPanel{display:none!important}\nfooter{text-align:center;padding:24px;color:#6e829c;font-size:12px;border-top:1px solid #1b2b40}
 footer a{color:#81b7ff}
 @media(max-width:950px){.layout{grid-template-columns:1fr}}
 @media(max-width:680px){header{padding:12px 14px}main{padding:22px 13px 35px}.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.stat{padding:13px}.videos{grid-template-columns:1fr}.panel{padding:14px}.actions{width:100%}.actions button{flex:1}}
@@ -110,7 +110,7 @@ footer a{color:#81b7ff}
     <div class="logo">⚽</div>
     <div>Football <span>AI Strategist</span><div class="sub">TIKTOK PERFORMANCE STUDIO</div></div>
   </div>
-  <a class="btn secondary" href="https://football-ai-strategist-api.onrender.com/oauth">↗ Conectează TikTok</a>
+  <div class="actions"><a class="btn secondary" href="https://football-ai-strategist-api.onrender.com/oauth">↗ Conectează TikTok</a><button id="logout" class="secondary" style="display:none">Ieșire</button></div>
 </header>
 <main>
   <section class="panel" id="multiPlatform">
@@ -822,7 +822,36 @@ $("platformTabs").addEventListener("click",async event=>{
 });
 $("search").addEventListener("input",renderVideos);
 $("sort").addEventListener("change",renderVideos);
-(async()=>{try{await loadPlatformOverview();await loadVideos();await loadGrowth()}catch(e){status("Nu am putut încărca dashboardul: "+e.message+". Verifică backendul Render.","error")}})();
+function showAuthenticatedDashboard(){
+  document.body.classList.add("authenticated");
+  $("logout").style.display="inline-flex";
+}
+async function loadAuthenticatedData(){
+  try{await loadPlatformOverview();await loadVideos();await loadGrowth()}
+  catch(e){status("Nu am putut încărca dashboardul: "+e.message+". Verifică backendul Render.","error")}
+}
+$("loginForm").addEventListener("submit",async event=>{
+  event.preventDefault();
+  const button=$("loginButton");button.disabled=true;
+  $("loginStatus").textContent="Se verifică parola…";
+  try{
+    await req("/auth/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:$("loginPassword").value})});
+    $("loginPassword").value="";
+    showAuthenticatedDashboard();
+    await loadAuthenticatedData();
+  }catch(error){$("loginStatus").textContent=error.message}
+  finally{button.disabled=false}
+});
+$("logout").addEventListener("click",async()=>{
+  try{await req("/auth/logout",{method:"POST"});document.body.classList.remove("authenticated");$("logout").style.display="none"}
+  catch(error){status("Nu s-a putut închide sesiunea: "+error.message,"error")}
+});
+(async()=>{
+  try{
+    const session=await req("/auth/session");
+    if(session.authenticated){showAuthenticatedDashboard();await loadAuthenticatedData()}
+  }catch(error){$("loginStatus").textContent=error.message}
+})();
 </script>
 </body>
 </html>
