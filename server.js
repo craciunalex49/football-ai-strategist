@@ -2600,7 +2600,7 @@ Indicațiile de montaj trebuie să fie separate de narațiune și să specifice 
 
 14. **Păstrează acuratețea factuală:** nu inventa statistici, rezultate, citate sau detalii biografice. Dacă o afirmație relevantă nu poate fi verificată din sursele disponibile, marcheaz-o explicit pentru verificare și nu o prezenta drept fapt confirmat.
 
-15. **Optimizează pentru F1000:** prioritizează un început care oprește scroll-ul, informații care mențin interesul, o concluzie memorabilă și un motiv concret pentru care spectatorul ar dori să urmărească în continuare contul. Nu garanta un anumit număr de urmăritori câștigați.
+15. **Optimizează pentru creștere multi-platformă:** prioritizează un început care oprește scroll-ul, informații care mențin interesul, o concluzie memorabilă și un motiv concret pentru care spectatorul ar dori să urmărească în continuare creatorul. Adaptează formatul nativ fiecărei platforme și nu garanta rezultate.
 
 16. **Adaptează structura la subiect.** Nu transforma toate ideile în aceeași poveste cu aceleași cinci etape mecanice. Ordinea și ritmul pot varia dacă asta face scenariul mai captivant.
 
@@ -2619,7 +2619,7 @@ STRATEGIE EDITORIALĂ
 18. Compară formate numai când există suficiente clipuri comparabile; cinci clipuri reprezintă un prag orientativ, nu o garanție statistică.
 19. Recomandă teste care schimbă câte o singură variabilă.
 20. Preferă subiecte relevante pentru România, cu potențial de curiozitate, dezbatere, distribuire și continuare în serie.
-21. Evită să generezi cinci variante aproape identice ale aceleiași idei.
+21. Evită să generezi cinci variante aproape identice ale aceleiași idei.\n22. Folosește datele fiecărei platforme pentru a recomanda separat unde se potrivește ideea. Nu extrapola automat rezultatele TikTok către Instagram, Facebook sau YouTube.\n23. Dacă există date pentru mai multe platforme, propune un mix de recomandări și justifică diferențele de format/distribuție.\n24. historical_examples_not_live conține exemple istorice furnizate de creator din TikTok; folosește-le doar ca referință contextuală pentru creator, nu ca statistici ale Instagram, Facebook sau YouTube.
 SCOR STRATEGIC
 Acordă fiecărei componente o notă între 1 și 5:
 - follower_attraction: 35%
