@@ -700,7 +700,7 @@ function renderAIIdeas(data) {
     addAIText(card, "h3", idea.title || "Idee de clip");
 
     if (Array.isArray(idea.recommended_platforms) && idea.recommended_platforms.length) {
-      const labels = idea.recommended_platforms.map(platform => ({tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"}[platform] || platform);
+      const labels = idea.recommended_platforms.map(platform => ({tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"}[platform] || platform));
       addAIText(card, "h4", "PLATFORME RECOMANDATE");
       addAIText(card, "p", labels.join(" · "));
       if (idea.platform_reasoning) addAIText(card, "p", idea.platform_reasoning);
