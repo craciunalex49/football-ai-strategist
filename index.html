@@ -677,13 +677,12 @@ function renderAIIdeas(data) {
 
   const engagement = ds.weighted_engagement_rate_percent;
 
+  const platformLabels = {tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"};
+  const includedPlatforms = (ds.platforms_included || []).map(platform => platformLabels[platform] || platform);
   $("aiStatus").textContent =
-    `Au fost generate ${data.ideas.length} idei. ` +
-    `${fmt(ds.total_videos)} clipuri · ` +
-    `${fmt(ds.total_views)} vizualizări · ` +
-    `engagement ponderat: ${
-      engagement == null ? "indisponibil" : pct(engagement)
-    }`;
+    `Au fost generate ${data.ideas.length} idei folosind: ${includedPlatforms.join(", ") || "datele disponibile"}. ` +
+    `${fmt(ds.total_videos)} materiale · ${fmt(ds.total_views)} vizualizări · ` +
+    `engagement ponderat: ${engagement == null ? "indisponibil" : pct(engagement)}`;
 
   $("aiStatus").className = "status success";
 
@@ -699,6 +698,13 @@ function renderAIIdeas(data) {
     );
 
     addAIText(card, "h3", idea.title || "Idee de clip");
+
+    if (Array.isArray(idea.recommended_platforms) && idea.recommended_platforms.length) {
+      const labels = idea.recommended_platforms.map(platform => ({tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"}[platform] || platform);
+      addAIText(card, "h4", "PLATFORME RECOMANDATE");
+      addAIText(card, "p", labels.join(" · "));
+      if (idea.platform_reasoning) addAIText(card, "p", idea.platform_reasoning);
+    }
 
     addAIText(
       card,
