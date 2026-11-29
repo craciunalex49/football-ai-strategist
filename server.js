@@ -2353,73 +2353,104 @@ app.post("/ai-content-strategist", async (req, res) => {
         ? req.body.focus.trim().slice(0, 180)
         : "";
 
-    const allVideos = [];
+    // Load the unified multi-platform dataset. Never use the legacy TikTok-only table here.
     const pageSize = 1000;
-    let start = 0;
+    const { data: accounts, error: accountsError } = await supabase
+      .from("platform_accounts")
+      .select("id, platform, display_name, username")
+      .eq("is_active", true);
 
-    while (true) {
-      const { data, error } = await supabase
-        .from("tiktok_videos")
-        .select(
-          "video_id, title, description, create_time, duration, share_url, view_count, like_count, comment_count, share_count"
-        )
-        .order("create_time", { ascending: false })
-        .range(start, start + pageSize - 1);
-
-      if (error) {
-        console.error(
-          "AI strategist could not load Supabase videos:",
-          error.code
-        );
-
-        return res.status(500).json({
-          error: "Could not load video statistics from Supabase."
-        });
-      }
-
-      allVideos.push(...(data || []));
-
-      if (!data || data.length < pageSize) break;
-      start += pageSize;
+    if (accountsError) {
+      console.error("AI strategist could not load platform accounts:", accountsError.code);
+      return res.status(500).json({ error: "Could not load connected platform accounts." });
     }
 
-    if (!allVideos.length) {
+    const accountById = new Map((accounts || []).map(account => [account.id, account]));
+    const accountIds = [...accountById.keys()];
+    if (!accountIds.length) {
       return res.status(400).json({
-        error: "No saved videos found. Sync TikTok first."
+        error: "No active social accounts are connected. Connect and sync at least one platform first."
       });
     }
 
-    const metricVideos = allVideos.map((v) => {
-      const views = Number(v.view_count) || 0;
-      const likes = Number(v.like_count) || 0;
-      const comments = Number(v.comment_count) || 0;
-      const shares = Number(v.share_count) || 0;
+    const storedVideos = [];
+    let videoStart = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from("social_videos")
+        .select("id, platform_account_id, platform_video_id, title, description, created_at, duration, permalink, platform_metadata")
+        .in("platform_account_id", accountIds)
+        .order("created_at", { ascending: false })
+        .range(videoStart, videoStart + pageSize - 1);
 
+      if (error) {
+        console.error("AI strategist could not load unified videos:", error.code);
+        return res.status(500).json({ error: "Could not load multi-platform video statistics from Supabase." });
+      }
+      storedVideos.push(...(data || []));
+      if (!data || data.length < pageSize) break;
+      videoStart += pageSize;
+    }
+
+    if (!storedVideos.length) {
+      return res.status(400).json({
+        error: "No synchronized videos found. Sync at least one connected platform first."
+      });
+    }
+
+    const videoIds = storedVideos.map(video => video.id);
+    const historyByVideo = new Map();
+    let historyStart = 0;
+    while (videoIds.length) {
+      const { data, error } = await supabase
+        .from("social_stats_history")
+        .select("social_video_id, recorded_at, views, likes, comments, shares, saves, reach, metrics_extra")
+        .in("social_video_id", videoIds)
+        .order("recorded_at", { ascending: false })
+        .range(historyStart, historyStart + pageSize - 1);
+
+      if (error) {
+        console.error("AI strategist could not load unified metrics:", error.code);
+        return res.status(500).json({ error: "Could not load multi-platform performance metrics." });
+      }
+      for (const snapshot of data || []) {
+        if (!historyByVideo.has(snapshot.social_video_id)) {
+          historyByVideo.set(snapshot.social_video_id, snapshot);
+        }
+      }
+      if (!data || data.length < pageSize) break;
+      historyStart += pageSize;
+    }
+
+    const allVideos = storedVideos.map(video => {
+      const account = accountById.get(video.platform_account_id) || {};
+      const metadata = video.platform_metadata || {};
+      const snapshot = historyByVideo.get(video.id) || {};
       return {
-        title: (
-          v.title ||
-          v.description ||
-          "Videoclip fără titlu"
-        ).slice(0, 220),
-        description: (v.description || "").slice(0, 300),
-        duration_seconds: v.duration ?? null,
-        views,
-        likes,
-        comments,
-        shares,
-        engagement_rate_percent:
-          views > 0
-            ? Number(
-                (
-                  ((likes + comments + shares) / views) *
-                  100
-                ).toFixed(3)
-              )
-            : null,
-        created_at: v.create_time || null,
-        url: v.share_url || null
+        title: video.title || video.description || "Videoclip fără titlu",
+        description: video.description || "",
+        duration: video.duration ?? metadata.duration ?? null,
+        created_at: video.created_at || null,
+        url: video.permalink || null,
+        platform: account.platform || "unknown",
+        account: account.display_name || account.username || null,
+        views: Number(snapshot.views ?? metadata.views ?? metadata.total_views_count ?? 0) || 0,
+        likes: Number(snapshot.likes ?? metadata.likes ?? metadata.total_like_count ?? metadata.like_count ?? 0) || 0,
+        comments: Number(snapshot.comments ?? metadata.comments ?? metadata.total_comments_count ?? metadata.comments_count ?? 0) || 0,
+        shares: Number(snapshot.shares ?? metadata.shares ?? metadata.shares_count ?? 0) || 0,
+        saves: Number(snapshot.saves ?? metadata.saves ?? metadata.saved_count ?? 0) || 0,
+        reach: Number(snapshot.reach ?? metadata.reach ?? 0) || 0,
+        metrics_recorded_at: snapshot.recorded_at || null
       };
     });
+
+    const metricVideos = allVideos.map((v) => ({
+      ...v,
+      engagement_rate_percent:
+        v.views > 0
+          ? Number((((v.likes + v.comments + v.shares) / v.views) * 100).toFixed(3))
+          : null
+    }));
 
     const valid = metricVideos.filter((v) => v.views > 0);
 
@@ -2514,9 +2545,9 @@ app.post("/ai-content-strategist", async (req, res) => {
     ];
 
 const systemPrompt = `
-Ești Football AI Strategist, un strateg editorial specializat în creșterea unui cont TikTok de fotbal din România.
+Ești Football AI Strategist, un strateg editorial specializat în creșterea unui creator de fotbal din România pe TikTok, Instagram, Facebook și YouTube.
 OBIECTIV
-Propune exact 5 idei concrete, filmabile și distincte, optimizate pentru atragerea de urmăritori noi la 1.000 de vizualizări (F1000).
+Propune exact 5 idei concrete, filmabile și distincte, optimizate pentru fiecare platformă pe care există date. Folosește datele tuturor platformelor conectate, nu trata TikTok ca sursă implicită sau exclusivă. Adaptează formatul, durata, hook-ul, titlul și distribuția la platforma recomandată. Nu compara direct ratele brute între platforme ca și cum ar avea aceeași distribuție și aceleași definiții de metrici.
 REGULA PRINCIPALĂ: SPECIFICITATE
 1. Fiecare idee trebuie să aibă un subiect clar și identificabil.
 2. Pentru o poveste despre un fotbalist, numește jucătorul în titlu sau în primele două propoziții ale scenariului.
@@ -2570,7 +2601,7 @@ VERIFICAREA INFORMAȚIILOR
 14. Dacă un subiect necesită verificări, marchează-l ca neverificat și precizează ce informații lipsesc.
 15. Dacă nu poți propune o idee concretă fără să inventezi fapte, înlocuiește-o.
 STRATEGIE EDITORIALĂ
-16. Obiectivul principal este F1000. Datele live nu conțin followers_gained, saves, retention, completion_rate sau profile_visits.
+16. Obiectivul este creșterea creatorului pe toate platformele conectate. Datele live pot include views, likes, comments, shares, saves și reach, în funcție de platformă; followers_gained, retention, completion_rate și profile_visits pot lipsi. Nu inventa metrici indisponibile.
 17. Nu susține că un format este câștigător pe baza unui singur clip.
 18. Compară formate numai când există suficiente clipuri comparabile; cinci clipuri reprezintă un prag orientativ, nu o garanție statistică.
 19. Recomandă teste care schimbă câte o singură variabilă.
@@ -2645,7 +2676,19 @@ console.log(
     const userPayload = {
      focus: requestedFocus || "",
       live_dataset: {
-        source: "Supabase tiktok_videos",
+        source: "Supabase social_videos + social_stats_history",
+        platforms_included: [...new Set(allVideos.map(video => video.platform))],
+        platform_breakdown: Object.fromEntries([...new Set(allVideos.map(video => video.platform))].map(platform => {
+          const platformVideos = allVideos.filter(video => video.platform === platform);
+          const withViews = platformVideos.filter(video => video.views > 0);
+          return [platform, {
+            videos: platformVideos.length,
+            videos_with_views: withViews.length,
+            total_views: withViews.reduce((sum, video) => sum + video.views, 0),
+            total_interactions: withViews.reduce((sum, video) => sum + video.likes + video.comments + video.shares, 0)
+          }];
+        })),
+        recent_video_examples: metricVideos.slice(0, 30),
         total_videos: allVideos.length,
         videos_with_views: valid.length,
         total_views: totalViews,
