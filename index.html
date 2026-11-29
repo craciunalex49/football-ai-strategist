@@ -147,6 +147,44 @@ footer a{color:#81b7ff}
     <div class="platform-content" id="platformContent">
       <div class="empty">Selectează o platformă pentru a vedea conturile și videoclipurile.</div>
     </div>
+  <section class="panel" id="aiStrategist">
+    <div class="panelhead">
+      <div>
+        <h2>✦ AI Content Strategist</h2>
+        <div class="panelsub">5 idei editoriale generate din datele tuturor platformelor conectate</div>
+      </div>
+      <span class="pill">Gemini · Supabase</span>
+    </div>
+
+    <p>Generează idei de clipuri cu hook, scenariu, titlu, hashtaguri și scor strategic.</p>
+    <div class="note">AI Strategist analizează împreună materialele și statisticile disponibile din TikTok, Instagram, Facebook și YouTube. Platformele fără date sincronizate nu contribuie la analiză.</div>
+
+    <div class="ai-controls">
+      <input
+        id="aiFocus"
+        type="text"
+        maxlength="180"
+        placeholder="Subiect preferat (opțional), ex. fotbal românesc"
+        aria-label="Subiect preferat pentru ideile AI"
+      >
+      <button id="generateIdeas">✦ Generează 5 idei AI</button>
+    </div>
+
+    <div id="aiStatus" class="empty" role="status">
+      Apasă butonul pentru a genera idei pe baza tuturor datelor sincronizate.
+    </div>
+
+    <div id="aiSummary" class="note"></div>
+    <div id="aiIdeas" class="ai-grid"></div>
+
+    <div class="note">
+      Scorurile sunt prioritizări editoriale, nu garanții de succes.
+      Verifică afirmațiile și sursele înainte de publicare.
+      Datele live nu includ neapărat urmăritori câștigați, salvări sau retenție.
+    </div>
+  </section>
+
+
     <div class="note">Conectarea și importul datelor pentru Instagram, Facebook și YouTube necesită configurarea aplicațiilor și permisiunilor oficiale ale fiecărei platforme. Nu afișăm date simulate.</div>
   </section>
 
@@ -193,42 +231,6 @@ footer a{color:#81b7ff}
     <div class="note">Acestea sunt recomandări bazate pe reguli și statistici, nu predicții garantate sau răspunsuri de la un model AI conectat.</div>
   </section>
 
-  <section class="panel" id="aiStrategist">
-    <div class="panelhead">
-      <div>
-        <h2>✦ AI Content Strategist</h2>
-        <div class="panelsub">5 idei editoriale generate pe baza statisticilor TikTok din Supabase</div>
-      </div>
-      <span class="pill">Gemini · Supabase</span>
-    </div>
-
-    <p>Generează idei de clipuri cu hook, scenariu, titlu, hashtaguri și scor strategic.</p>
-    <div class="note">AI Strategist rămâne disponibil indiferent de platforma selectată în dashboard. În această versiune, recomandările și statisticile analizate sunt exclusiv pentru TikTok.</div>
-
-    <div class="ai-controls">
-      <input
-        id="aiFocus"
-        type="text"
-        maxlength="180"
-        placeholder="Subiect preferat (opțional), ex. fotbal românesc"
-        aria-label="Subiect preferat pentru ideile AI"
-      >
-      <button id="generateIdeas">✦ Generează 5 idei AI</button>
-    </div>
-
-    <div id="aiStatus" class="empty" role="status">
-      Apasă butonul pentru a genera idei pe baza datelor tale.
-    </div>
-
-    <div id="aiSummary" class="note"></div>
-    <div id="aiIdeas" class="ai-grid"></div>
-
-    <div class="note">
-      Scorurile sunt prioritizări editoriale, nu garanții de succes.
-      Verifică afirmațiile și sursele înainte de publicare.
-      Datele live nu includ neapărat urmăritori câștigați, salvări sau retenție.
-    </div>
-  </section>
 
   <div class="layout">
     <section class="panel">
@@ -675,13 +677,12 @@ function renderAIIdeas(data) {
 
   const engagement = ds.weighted_engagement_rate_percent;
 
+  const platformLabels = {tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"};
+  const includedPlatforms = (ds.platforms_included || []).map(platform => platformLabels[platform] || platform);
   $("aiStatus").textContent =
-    `Au fost generate ${data.ideas.length} idei. ` +
-    `${fmt(ds.total_videos)} clipuri · ` +
-    `${fmt(ds.total_views)} vizualizări · ` +
-    `engagement ponderat: ${
-      engagement == null ? "indisponibil" : pct(engagement)
-    }`;
+    `Au fost generate ${data.ideas.length} idei folosind: ${includedPlatforms.join(", ") || "datele disponibile"}. ` +
+    `${fmt(ds.total_videos)} materiale · ${fmt(ds.total_views)} vizualizări · ` +
+    `engagement ponderat: ${engagement == null ? "indisponibil" : pct(engagement)}`;
 
   $("aiStatus").className = "status success";
 
@@ -697,6 +698,13 @@ function renderAIIdeas(data) {
     );
 
     addAIText(card, "h3", idea.title || "Idee de clip");
+
+    if (Array.isArray(idea.recommended_platforms) && idea.recommended_platforms.length) {
+      const labels = idea.recommended_platforms.map(platform => ({tiktok:"TikTok",instagram:"Instagram",facebook:"Facebook",youtube:"YouTube"}[platform] || platform));
+      addAIText(card, "h4", "PLATFORME RECOMANDATE");
+      addAIText(card, "p", labels.join(" · "));
+      if (idea.platform_reasoning) addAIText(card, "p", idea.platform_reasoning);
+    }
 
     addAIText(
       card,
