@@ -2467,6 +2467,28 @@ app.post("/ai-content-strategist", async (req, res) => {
       })
     );
 
+    // Give the model balanced, platform-specific evidence instead of letting
+    // the newest 30 uploads (often dominated by one platform) define its context.
+    const platformVideoExamples = Object.fromEntries(
+      [...new Set(metricVideos.map(video => video.platform))].map(platform => {
+        const platformVideos = metricVideos.filter(video => video.platform === platform);
+        return [platform, {
+          sample_size: platformVideos.length,
+          recent: [...platformVideos]
+            .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))
+            .slice(0, 5),
+          top_by_views: [...platformVideos]
+            .filter(video => video.views > 0)
+            .sort((a, b) => b.views - a.views)
+            .slice(0, 8),
+          top_by_engagement: [...platformVideos]
+            .filter(video => video.engagement_rate_percent !== null)
+            .sort((a, b) => b.engagement_rate_percent - a.engagement_rate_percent)
+            .slice(0, 5)
+        }];
+      })
+    );
+
     const totalViews = valid.reduce(
       (sum, v) => sum + v.views,
       0
@@ -2692,7 +2714,10 @@ console.log(
         source: "Supabase social_videos + social_stats_history",
         platforms_included: [...new Set(allVideos.map(video => video.platform))],
         platform_breakdown: platformBreakdown,
-        recent_video_examples: metricVideos.slice(0, 30),
+        platform_video_examples: platformVideoExamples,
+        recent_video_examples: Object.values(platformVideoExamples)
+          .flatMap(platform => platform.top_by_views)
+          .slice(0, 40),
         total_videos: allVideos.length,
         videos_with_views: valid.length,
         total_views: totalViews,
@@ -2727,7 +2752,8 @@ console.log(
   process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
     const prompt = `
-Analizează datele următoare și generează exact 5 idei distincte.\n- Folosește obligatoriu live_dataset.platform_breakdown, platforms_included și recent_video_examples; datele live provin din TOATE platformele conectate.\n- Nu presupune că TikTok este platforma principală. Compară performanța fiecărei platforme separat și identifică tiparele susținute de date.\n- Pentru fiecare idee, completează recommended_platforms doar cu platforme potrivite și platform_reasoning explicând alegerea pe baza formatului și a datelor platformei.\n- Dacă o platformă nu are date sau nu este conectată, nu pretinde că ai analizat-o și nu inventa performanțe.\n- Recomandările pot propune adaptări ale aceleiași teme pentru mai multe platforme, dar nu presupune că același montaj/durată funcționează identic peste tot.
+Analizează datele următoare și generează exact 5 idei distincte.\n- Folosește obligatoriu live_dataset.platform_breakdown, platforms_included și platform_video_examples. Analizează separat exemplele recente, cele cu cele mai multe vizualizări și cele cu engagement ridicat pentru FIECARE platformă.
+- Nu lăsa platforma cu cele mai multe videoclipuri să domine automat recomandările. Dacă există date pentru TikTok și Instagram, folosește explicit dovezi din ambele.\n- Nu presupune că TikTok este platforma principală. Compară performanța fiecărei platforme separat și identifică tiparele susținute de date.\n- Pentru fiecare idee, completează recommended_platforms doar cu platforme potrivite și platform_reasoning explicând alegerea pe baza formatului și a datelor platformei.\n- Dacă o platformă nu are date sau nu este conectată, nu pretinde că ai analizat-o și nu inventa performanțe.\n- Recomandările pot propune adaptări ale aceleiași teme pentru mai multe platforme, dar nu presupune că același montaj/durată funcționează identic peste tot.
 SUBIECTUL PREFERAT:
 - Citește câmpul "focus" din datele primite.
 - Dacă "focus" conține un subiect introdus de utilizator, toate cele 5 idei trebuie să fie direct relevante pentru acel subiect.
@@ -3099,6 +3125,8 @@ generated.ideas = (generated.ideas || []).map((idea) => {
       dataset_summary: {
         total_videos: allVideos.length,
         videos_with_views: valid.length,
+        platforms_included: [...new Set(allVideos.map(video => video.platform))],
+        platform_breakdown: platformBreakdown,
         total_views: totalViews,
         weighted_engagement_rate_percent:
           totalViews > 0
