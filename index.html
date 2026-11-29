@@ -197,12 +197,13 @@ footer a{color:#81b7ff}
     <div class="panelhead">
       <div>
         <h2>✦ AI Content Strategist</h2>
-        <div class="panelsub">5 idei personalizate pe baza statisticilor din Supabase</div>
+        <div class="panelsub">5 idei editoriale generate pe baza statisticilor TikTok din Supabase</div>
       </div>
       <span class="pill">Gemini · Supabase</span>
     </div>
 
     <p>Generează idei de clipuri cu hook, scenariu, titlu, hashtaguri și scor strategic.</p>
+    <div class="note">AI Strategist rămâne disponibil indiferent de platforma selectată în dashboard. În această versiune, recomandările și statisticile analizate sunt exclusiv pentru TikTok.</div>
 
     <div class="ai-controls">
       <input
@@ -540,7 +541,6 @@ function renderDashboardControls(){
     selectedDashboardAccountId="";
     accountSelect.value="";
   }
-  $("aiStrategist").style.display=activeDashboardPlatform==="tiktok"?"":"none";
   const growthPanel=$("growth")?.closest(".panel");
   if(growthPanel)growthPanel.style.display=activeDashboardPlatform==="tiktok"?"":"none";
   $("videoSub").textContent="Materiale sincronizate din "+dashboardPlatformLabel(activeDashboardPlatform);
@@ -864,9 +864,6 @@ $("generateIdeas").addEventListener("click", async () => {
   $("aiSummary").textContent = "";
 
   try {
-    if(activeDashboardPlatform!=="tiktok"){
-      throw new Error("AI Content Strategist folosește momentan modelul editorial și datele TikTok. Selectează TikTok pentru a genera recomandări fără a amesteca statisticile altor platforme.");
-    }
     const data = await req("/ai-content-strategist", {
       method: "POST",
       headers: {
