@@ -56,7 +56,7 @@ app.post("/auth/login", (req, res) => {
     maxAge: SESSION_DURATION_SECONDS * 1000,
     path: "/"
   });
-  return res.json({ success: true });
+  return res.json({ success: true, token });
 });
 
 app.get("/auth/session", (req, res) => {
