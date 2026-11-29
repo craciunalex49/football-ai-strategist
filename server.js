@@ -2454,6 +2454,19 @@ app.post("/ai-content-strategist", async (req, res) => {
 
     const valid = metricVideos.filter((v) => v.views > 0);
 
+    const platformBreakdown = Object.fromEntries(
+      [...new Set(allVideos.map(video => video.platform))].map(platform => {
+        const platformVideos = allVideos.filter(video => video.platform === platform);
+        const withViews = platformVideos.filter(video => video.views > 0);
+        return [platform, {
+          videos: platformVideos.length,
+          videos_with_views: withViews.length,
+          total_views: withViews.reduce((sum, video) => sum + video.views, 0),
+          total_interactions: withViews.reduce((sum, video) => sum + video.likes + video.comments + video.shares, 0)
+        }];
+      })
+    );
+
     const totalViews = valid.reduce(
       (sum, v) => sum + v.views,
       0
@@ -2678,16 +2691,7 @@ console.log(
       live_dataset: {
         source: "Supabase social_videos + social_stats_history",
         platforms_included: [...new Set(allVideos.map(video => video.platform))],
-        platform_breakdown: Object.fromEntries([...new Set(allVideos.map(video => video.platform))].map(platform => {
-          const platformVideos = allVideos.filter(video => video.platform === platform);
-          const withViews = platformVideos.filter(video => video.views > 0);
-          return [platform, {
-            videos: platformVideos.length,
-            videos_with_views: withViews.length,
-            total_views: withViews.reduce((sum, video) => sum + video.views, 0),
-            total_interactions: withViews.reduce((sum, video) => sum + video.likes + video.comments + video.shares, 0)
-          }];
-        })),
+        platform_breakdown: platformBreakdown,
         recent_video_examples: metricVideos.slice(0, 30),
         total_videos: allVideos.length,
         videos_with_views: valid.length,
@@ -2723,7 +2727,7 @@ console.log(
   process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
     const prompt = `
-Analizează datele următoare și generează exact 5 idei distincte.
+Analizează datele următoare și generează exact 5 idei distincte.\n- Folosește obligatoriu live_dataset.platform_breakdown, platforms_included și recent_video_examples; datele live provin din TOATE platformele conectate.\n- Nu presupune că TikTok este platforma principală. Compară performanța fiecărei platforme separat și identifică tiparele susținute de date.\n- Pentru fiecare idee, completează recommended_platforms doar cu platforme potrivite și platform_reasoning explicând alegerea pe baza formatului și a datelor platformei.\n- Dacă o platformă nu are date sau nu este conectată, nu pretinde că ai analizat-o și nu inventa performanțe.\n- Recomandările pot propune adaptări ale aceleiași teme pentru mai multe platforme, dar nu presupune că același montaj/durată funcționează identic peste tot.
 SUBIECTUL PREFERAT:
 - Citește câmpul "focus" din datele primite.
 - Dacă "focus" conține un subiect introdus de utilizator, toate cele 5 idei trebuie să fie direct relevante pentru acel subiect.
@@ -2760,6 +2764,8 @@ Returnează exclusiv un obiect JSON cu această structură:
     {
       "title": "Titlul ideii",
       "category": "Categoria",
+      "recommended_platforms": ["tiktok", "instagram"],
+      "platform_reasoning": "De ce se potrivește formatul acestor platforme, pe baza datelor disponibile",
       "hook": "Hook-ul pentru primele secunde",
       "script": ["Replica 1", "Replica 2", "Replica 3"],
       "video_title": "Titlul clipului",
