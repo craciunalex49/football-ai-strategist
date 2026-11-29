@@ -49,16 +49,33 @@ app.post("/auth/login", (req, res) => {
   }
   loginFailures.delete(clientKey);
   const token = createDashboardSession();
-  return res.json({ success: true, token });
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    maxAge: SESSION_DURATION_SECONDS * 1000,
+    path: "/"
+  });
+  return res.json({ success: true });
 });
 
 app.get("/auth/session", (req, res) => {
   const authorization = req.headers.authorization || "";
-  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-  return res.json({ success: true, authenticated: isValidDashboardSession(token) });
+  const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const cookieHeader = req.headers.cookie || "";
+  const cookie = cookieHeader.split(";").map(part => part.trim())
+    .find(part => part.startsWith(SESSION_COOKIE_NAME + "="));
+  const cookieToken = cookie ? decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1)) : "";
+  return res.json({ success: true, authenticated: isValidDashboardSession(bearerToken || cookieToken) });
 });
 
 app.post("/auth/logout", (req, res) => {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    path: "/"
+  });
   return res.json({ success: true });
 });
 
@@ -74,7 +91,7 @@ const SESSION_SECRET = process.env.SESSION_SECRET;
 const TOKEN_ENCRYPTION_KEY = process.env.TOKEN_ENCRYPTION_KEY;
 const DASHBOARD_ACCESS_PASSWORD = process.env.DASHBOARD_ACCESS_PASSWORD;
 const SESSION_COOKIE_NAME = "fas_session";
-const SESSION_DURATION_SECONDS = 7 * 24 * 60 * 60;
+const SESSION_DURATION_SECONDS = 30 * 24 * 60 * 60;
 const loginFailures = new Map();
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 5;
