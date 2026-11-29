@@ -1,6 +1,11 @@
 const express = require("express");
 const crypto = require("crypto");
 const { createClient } = require("@supabase/supabase-js");
+const { encryptToken, decryptToken } = require("./lib/token-crypto");
+const { createPlatformTokenStore } = require("./lib/platform-token-store");
+const { createTikTokTokenProvider } = require("./lib/tiktok-token-provider");
+const { fetchAllRows } = require("./lib/supabase-pagination");
+
 
 const app = express();
 app.set("trust proxy", 1);
@@ -10,7 +15,8 @@ const allowedOrigin = "https://craciunalex49.github.io";
 app.use((req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader("Access-Control-Allow-Credentials", "true");
 
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
@@ -20,6 +26,45 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: "100kb" }));
+app.post("/auth/login", (req, res) => {
+  if (!DASHBOARD_ACCESS_PASSWORD || !SESSION_SECRET) {
+    return res.status(503).json({ success: false, error: "Dashboard authentication is not configured." });
+  }
+  if (req.headers.origin && req.headers.origin !== allowedOrigin) {
+    return res.status(403).json({ success: false, error: "Origin not allowed." });
+  }
+  const now = Date.now();
+  const clientKey = req.ip || req.socket.remoteAddress || "unknown";
+  const recentFailures = (loginFailures.get(clientKey) || []).filter(time => now - time < LOGIN_WINDOW_MS);
+  if (recentFailures.length >= LOGIN_MAX_ATTEMPTS) {
+    return res.status(429).json({ success: false, error: "Prea multe încercări. Încearcă din nou peste 15 minute." });
+  }
+
+  const supplied = Buffer.from(String(req.body?.password || ""));
+  const expected = Buffer.from(DASHBOARD_ACCESS_PASSWORD);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    recentFailures.push(now);
+    loginFailures.set(clientKey, recentFailures);
+    return res.status(401).json({ success: false, error: "Parolă incorectă." });
+  }
+  loginFailures.delete(clientKey);
+  const token = createDashboardSession();
+  return res.json({ success: true, token });
+});
+
+app.get("/auth/session", (req, res) => {
+  const authorization = req.headers.authorization || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  return res.json({ success: true, authenticated: isValidDashboardSession(token) });
+});
+
+app.post("/auth/logout", (req, res) => {
+  return res.json({ success: true });
+});
+
+
+app.use(dashboardAuth);
+
 
 const PORT = process.env.PORT || 3000;
 const CLIENT_KEY = process.env.TIKTOK_CLIENT_KEY;
@@ -27,65 +72,70 @@ const CLIENT_SECRET = process.env.TIKTOK_CLIENT_SECRET;
 const REDIRECT_URI = process.env.TIKTOK_REDIRECT_URI;
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const TOKEN_ENCRYPTION_KEY = process.env.TOKEN_ENCRYPTION_KEY;
+const DASHBOARD_ACCESS_PASSWORD = process.env.DASHBOARD_ACCESS_PASSWORD;
+const SESSION_COOKIE_NAME = "fas_session";
+const SESSION_DURATION_SECONDS = 7 * 24 * 60 * 60;
+const loginFailures = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 5;
 
-function encryptToken(value) {
-  if (
-    !TOKEN_ENCRYPTION_KEY ||
-    !/^[0-9a-f]{64}$/i.test(TOKEN_ENCRYPTION_KEY)
-  ) {
-    throw new Error(
-      "TOKEN_ENCRYPTION_KEY must be 64 hexadecimal characters."
-    );
+function createDashboardSession() {
+  const payload = Buffer.from(JSON.stringify({
+    exp: Math.floor(Date.now() / 1000) + SESSION_DURATION_SECONDS
+  })).toString("base64url");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url");
+  return payload + "." + signature;
+}
+
+function isValidDashboardSession(token) {
+  if (!SESSION_SECRET || typeof token !== "string") return false;
+  const separator = token.lastIndexOf(".");
+  if (separator < 1) return false;
+  const payload = token.slice(0, separator);
+  const supplied = Buffer.from(token.slice(separator + 1));
+  const expected = Buffer.from(
+    crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("base64url")
+  );
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) return false;
+  try {
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return Number.isFinite(data.exp) && data.exp > Math.floor(Date.now() / 1000);
+  } catch {
+    return false;
   }
+}
 
-  const key = Buffer.from(TOKEN_ENCRYPTION_KEY, "hex");
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-
-  const encrypted = Buffer.concat([
-    cipher.update(value, "utf8"),
-    cipher.final()
+function dashboardAuth(req, res, next) {
+  const publicPaths = new Set([
+    "/health", "/supabase-health", "/auth/session", "/auth/login",
+    "/auth/callback", "/auth/instagram/callback", "/auth/facebook/callback", "/auth/youtube/callback"
   ]);
+  if (publicPaths.has(req.path)) return next();
 
-  const tag = cipher.getAuthTag();
-
-  return [
-    iv.toString("hex"),
-    tag.toString("hex"),
-    encrypted.toString("hex")
-  ].join(":");
-}
-
-function decryptToken(value) {
-  if (
-    !TOKEN_ENCRYPTION_KEY ||
-    !/^[0-9a-f]{64}$/i.test(TOKEN_ENCRYPTION_KEY)
-  ) {
-    throw new Error(
-      "TOKEN_ENCRYPTION_KEY must be 64 hexadecimal characters."
-    );
+  if (!DASHBOARD_ACCESS_PASSWORD || !SESSION_SECRET) {
+    return res.status(503).json({
+      success: false,
+      error: "Dashboard authentication is not configured. Set DASHBOARD_ACCESS_PASSWORD and SESSION_SECRET."
+    });
   }
 
-  const parts = value.split(":");
-
-  if (parts.length !== 3) {
-    throw new Error("Invalid encrypted token format.");
+  const authorization = req.headers.authorization || "";
+  const bearerToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const cookieHeader = req.headers.cookie || "";
+  const cookie = cookieHeader.split(";").map(part => part.trim())
+    .find(part => part.startsWith(SESSION_COOKIE_NAME + "="));
+  const cookieToken = cookie ? decodeURIComponent(cookie.slice(SESSION_COOKIE_NAME.length + 1)) : "";
+  const token = bearerToken || cookieToken;
+  if (!isValidDashboardSession(token)) {
+    return res.status(401).json({ success: false, error: "Authentication required." });
   }
 
-  const [ivHex, tagHex, encryptedHex] = parts;
-  const key = Buffer.from(TOKEN_ENCRYPTION_KEY, "hex");
-  const iv = Buffer.from(ivHex, "hex");
-  const tag = Buffer.from(tagHex, "hex");
-  const encrypted = Buffer.from(encryptedHex, "hex");
-
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-  decipher.setAuthTag(tag);
-
-  return Buffer.concat([
-    decipher.update(encrypted),
-    decipher.final()
-  ]).toString("utf8");
+  if (req.headers.origin && req.headers.origin !== allowedOrigin) {
+    return res.status(403).json({ success: false, error: "Origin not allowed." });
+  }
+  next();
 }
+
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
@@ -101,144 +151,198 @@ const supabase =
       })
     : null;
 
+const tokenStore = supabase
+  ? createPlatformTokenStore({ supabase, encryptToken, decryptToken })
+  : null;
+
+const tiktokTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async ({ refreshToken }) => {
+        const body = new URLSearchParams({
+          client_key: CLIENT_KEY,
+          client_secret: CLIENT_SECRET,
+          grant_type: "refresh_token",
+          refresh_token: refreshToken
+        });
+
+        const response = await fetch(
+          "https://open.tiktokapis.com/v2/oauth/token/",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body
+          }
+        );
+        const result = await response.json();
+
+        if (!response.ok || result.error || !result.access_token) {
+          console.error("TikTok token refresh failed:", {
+            status: response.status,
+            error: result.error || "Missing access token"
+          });
+          throw new Error("TikTok token refresh failed. Reconnect this account.");
+        }
+
+        return result;
+      }
+    })
+  : null;
+
+const INSTAGRAM_REDIRECT_URI = process.env.INSTAGRAM_REDIRECT_URI;
+const INSTAGRAM_CONFIG_ID = process.env.INSTAGRAM_CONFIG_ID;
+const pendingInstagramStates = new Map();
+
+const instagramTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async () => {
+        throw new Error("Instagram Facebook Login token expired. Reconnect this account.");
+      }
+    })
+  : null;
+
+const FACEBOOK_APP_ID = process.env.FACEBOOK_APP_ID;
+const FACEBOOK_APP_SECRET = process.env.FACEBOOK_APP_SECRET;
+const FACEBOOK_REDIRECT_URI = process.env.FACEBOOK_REDIRECT_URI;
+const FACEBOOK_GRAPH_VERSION = "v27.0";
+const FACEBOOK_GRAPH_URL = "https://graph.facebook.com/" + FACEBOOK_GRAPH_VERSION;
+const pendingFacebookStates = new Map();
+
+const facebookTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async () => {
+        throw new Error("Facebook Page token requires reconnection.");
+      }
+    })
+  : null;
+
+const YOUTUBE_CLIENT_ID = process.env.YOUTUBE_CLIENT_ID;
+const YOUTUBE_CLIENT_SECRET = process.env.YOUTUBE_CLIENT_SECRET;
+const YOUTUBE_REDIRECT_URI = process.env.YOUTUBE_REDIRECT_URI;
+const pendingYouTubeStates = new Map();
+
+const youtubeTokenProvider = tokenStore
+  ? createTikTokTokenProvider({
+      tokenStore,
+      refreshAccessToken: async ({ refreshToken }) => {
+        const body = new URLSearchParams({
+          client_id: YOUTUBE_CLIENT_ID,
+          client_secret: YOUTUBE_CLIENT_SECRET,
+          grant_type: "refresh_token",
+          refresh_token: refreshToken
+        });
+        const response = await fetch("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body
+        });
+        const result = await response.json();
+        if (!response.ok || !result.access_token) {
+          console.error("YouTube token refresh failed:", response.status);
+          throw new Error("YouTube token refresh failed. Reconnect this account.");
+        }
+        return result;
+      }
+    })
+  : null;
+
 const pendingStates = new Map();
 
-let currentToken = null;
+async function resolveTikTokAccountId(requestedAccountId = null) {
+  if (!supabase) throw new Error("Supabase is not configured.");
 
-// Recover the saved TikTok connection after a server restart.
-async function loadStoredToken() {
-  if (!supabase) {
-    throw new Error("Supabase is not configured.");
+  if (requestedAccountId !== null && requestedAccountId !== undefined &&
+      String(requestedAccountId).trim() !== "") {
+    const id = Number(requestedAccountId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new Error("Invalid account_id.");
+    }
+
+    const { data, error } = await supabase
+      .from("platform_accounts")
+      .select("id")
+      .eq("id", id)
+      .eq("platform", "tiktok")
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (error || !data) throw new Error("TikTok account not found or inactive.");
+    return data.id;
   }
 
   const { data, error } = await supabase
+    .from("platform_accounts")
+    .select("id")
+    .eq("platform", "tiktok")
+    .eq("is_active", true)
+    .order("connected_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error) throw new Error("Could not load connected TikTok accounts.");
+  if (data?.id) return data.id;
+
+  // Backward-compatible bootstrap: migrate the existing single TikTok
+  // connection into the new account-scoped tables on first use.
+  const { data: legacyToken, error: legacyError } = await supabase
     .from("tiktok_tokens")
-    .select(
-      "open_id, access_token_encrypted, refresh_token_encrypted, expires_at, scopes"
-    )
+    .select("open_id, access_token_encrypted, refresh_token_encrypted, expires_at, scopes")
     .order("updated_at", { ascending: false })
     .limit(1)
     .maybeSingle();
 
-  if (error) {
-    console.error("Could not load saved TikTok connection:", error.code);
-    throw new Error("Could not load the saved TikTok connection.");
+  if (legacyError) {
+    throw new Error("Could not load the legacy TikTok connection.");
   }
+  if (!legacyToken) return null;
 
-  if (!data) {
-    return null;
-  }
-
-  currentToken = {
-    access_token: decryptToken(data.access_token_encrypted),
-    refresh_token: data.refresh_token_encrypted
-      ? decryptToken(data.refresh_token_encrypted)
-      : null,
-    expires_at: data.expires_at
-      ? new Date(data.expires_at).getTime()
-      : 0,
-    open_id: data.open_id,
-    scope: data.scopes
-  };
-
-  return currentToken;
-}
-
-// Refresh the TikTok access token before it expires.
-async function refreshTikTokToken() {
-  if (!currentToken) {
-    await loadStoredToken();
-  }
-
-  if (!currentToken) {
-    throw new Error("No saved TikTok connection.");
-  }
-
-  if (Date.now() < currentToken.expires_at - 5 * 60 * 1000) {
-    return currentToken;
-  }
-
-  if (!currentToken.refresh_token) {
-    throw new Error("No TikTok refresh token. Reconnect TikTok.");
-  }
-
-  const body = new URLSearchParams({
-    client_key: CLIENT_KEY,
-    client_secret: CLIENT_SECRET,
-    grant_type: "refresh_token",
-    refresh_token: currentToken.refresh_token
-  });
-
-  const response = await fetch(
-    "https://open.tiktokapis.com/v2/oauth/token/",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded"
-      },
-      body
-    }
-  );
-
-  const result = await response.json();
-
-  if (!response.ok || result.error || !result.access_token) {
-    console.error("TikTok token refresh failed:", {
-      status: response.status,
-      error: result.error || "Missing access token",
-      deion: result.error_deion || null
-    });
-
-    throw new Error(
-      "TikTok token refresh failed. Reconnect if necessary."
-    );
-  }
-
-  const newRefreshToken =
-    result.refresh_token || currentToken.refresh_token;
-
-  const updatedToken = {
-    access_token: result.access_token,
-    refresh_token: newRefreshToken,
-    expires_at: Date.now() + result.expires_in * 1000,
-    open_id: result.open_id || currentToken.open_id,
-    scope: result.scope || currentToken.scope
-  };
-
-  const { error } = await supabase
-    .from("tiktok_tokens")
+  const { data: migratedAccount, error: migrateAccountError } = await supabase
+    .from("platform_accounts")
     .upsert(
       {
-        open_id: updatedToken.open_id,
-        access_token_encrypted: encryptToken(
-          updatedToken.access_token
-        ),
-        refresh_token_encrypted: encryptToken(
-          updatedToken.refresh_token
-        ),
-        expires_at: new Date(
-          updatedToken.expires_at
-        ).toISOString(),
-        scopes: updatedToken.scope,
+        platform: "tiktok",
+        external_account_id: legacyToken.open_id,
+        username: legacyToken.open_id,
+        display_name: legacyToken.open_id,
+        account_type: "personal",
+        is_active: true,
         updated_at: new Date().toISOString()
       },
-      { onConflict: "open_id" }
-    );
+      { onConflict: "platform,external_account_id" }
+    )
+    .select("id")
+    .single();
 
-  if (error) {
-    console.error(
-      "Could not save refreshed TikTok token:",
-      error.code
-    );
-    throw new Error("Could not save refreshed TikTok token.");
+  if (migrateAccountError || !migratedAccount) {
+    throw new Error("Could not migrate the existing TikTok account.");
   }
 
-  currentToken = updatedToken;
+  await tokenStore.save({
+    platformAccountId: migratedAccount.id,
+    accessToken: decryptToken(legacyToken.access_token_encrypted),
+    refreshToken: legacyToken.refresh_token_encrypted
+      ? decryptToken(legacyToken.refresh_token_encrypted)
+      : null,
+    expiresAt: legacyToken.expires_at || null,
+    scopes: legacyToken.scopes || null
+  });
 
-  console.log("TikTok access token refreshed and saved.");
-
-  return currentToken;
+  console.log("Migrated the existing TikTok connection:", migratedAccount.id);
+  return migratedAccount.id;
 }
+
+async function getTikTokAccessToken(requestedAccountId = null) {
+  if (!tiktokTokenProvider) throw new Error("Supabase is not configured.");
+  const accountId = await resolveTikTokAccountId(requestedAccountId);
+  if (!accountId) throw new Error("No saved TikTok connection.");
+  return {
+    accountId,
+    accessToken: await tiktokTokenProvider.getAccessToken(accountId)
+  };
+}
+
 app.get("/", (req, res) => {
   res.send(`
     <h1>Football AI Strategist</h1>
@@ -314,15 +418,15 @@ app.get("/oauth", (req, res) => {
   url.searchParams.set("redirect_uri", REDIRECT_URI);
   url.searchParams.set("state", `${state}.${signature}`);
 
-  res.redirect(url.toString());
+  return res.json({ authorization_url: url.toString() });
 });
 
 app.get("/auth/callback", async (req, res) => {
-  const { code, state, error, error_deion } = req.query;
+  const { code, state, error, error_description } = req.query;
 
   if (error) {
     return res.status(400).send(
-      `TikTok authorization failed: ${String(error_deion || error)}`
+      `TikTok authorization failed: ${String(error_description || error)}`
     );
   }
 
@@ -432,44 +536,969 @@ app.get("/auth/callback", async (req, res) => {
       );
     }
 
-    currentToken = {
-      access_token: result.access_token,
-      refresh_token: result.refresh_token,
-      expires_at: expiresAt,
-      open_id: result.open_id,
-      scope: result.scope
-    };
+    const { data: account, error: accountError } = await supabase
+      .from("platform_accounts")
+      .upsert(
+        {
+          platform: "tiktok",
+          external_account_id: result.open_id,
+          username: result.open_id,
+          display_name: result.open_id,
+          account_type: "personal",
+          connected_at: new Date().toISOString(),
+          is_active: true,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: "platform,external_account_id" }
+      )
+      .select("id")
+      .single();
 
-    res.send(`
-      <h1>TikTok connected successfully!</h1>
-      <p>Temporary test session created.</p>
-      <p><a href="/videos">Load your TikTok videos</a></p>
-    `);
+    if (accountError || !account) {
+      console.error("Failed to save TikTok platform account:", accountError?.code);
+      return res.status(500).send(
+        "Could not register TikTok account in the multi-platform database."
+      );
+    }
+
+    await tokenStore.save({
+      platformAccountId: account.id,
+      accessToken: result.access_token,
+      refreshToken: result.refresh_token,
+      expiresAt,
+      scopes: result.scope || null
+    });
+
+    console.log("TikTok account connected:", account.id);
+
+    return res.redirect(
+      "https://craciunalex49.github.io/football-ai-strategist/?connected=tiktok"
+    );
   } catch (err) {
     console.error("OAuth callback failed:", err.message);
     res.status(500).send("Authorization failed. Check Render logs.");
   }
 });
+app.get("/oauth/instagram", (req, res) => {
+  if (!FACEBOOK_APP_ID || !INSTAGRAM_CONFIG_ID || !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("Instagram Unified Login is not configured on the backend.");
+  }
+
+  const stateValue = crypto.randomBytes(32).toString("hex");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  pendingInstagramStates.set(stateValue, Date.now());
+  for (const [key, createdAt] of pendingInstagramStates) {
+    if (Date.now() - createdAt > 10 * 60 * 1000) pendingInstagramStates.delete(key);
+  }
+
+  const url = new URL("https://www.facebook.com/" + FACEBOOK_GRAPH_VERSION + "/dialog/oauth");
+  url.searchParams.set("client_id", FACEBOOK_APP_ID);
+  url.searchParams.set("redirect_uri", INSTAGRAM_REDIRECT_URI);
+  url.searchParams.set("config_id", INSTAGRAM_CONFIG_ID);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("override_default_response_type", "true");
+  url.searchParams.set("state", stateValue + "." + signature);
+  return res.json({ authorization_url: url.toString() });
+});
+
+app.get("/auth/instagram/callback", async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  if (error) return res.status(400).send("Instagram authorization failed: " + String(error_description || error));
+  if (typeof code !== "string" || typeof state !== "string") {
+    return res.status(400).send("Missing Instagram authorization response.");
+  }
+  if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET || !INSTAGRAM_CONFIG_ID ||
+      !INSTAGRAM_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("Instagram Unified Login backend configuration is incomplete.");
+  }
+
+  const separator = state.lastIndexOf(".");
+  const stateValue = state.slice(0, separator);
+  const suppliedSignature = state.slice(separator + 1);
+  const createdAt = pendingInstagramStates.get(stateValue);
+  if (separator < 1 || !createdAt || Date.now() - createdAt > 10 * 60 * 1000) {
+    pendingInstagramStates.delete(stateValue);
+    return res.status(400).send("Instagram OAuth state expired. Please try again.");
+  }
+  const expectedSignature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  const supplied = Buffer.from(suppliedSignature);
+  const expected = Buffer.from(expectedSignature);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    pendingInstagramStates.delete(stateValue);
+    return res.status(400).send("Instagram OAuth state validation failed.");
+  }
+  pendingInstagramStates.delete(stateValue);
+
+  try {
+    const exchangeUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
+    exchangeUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
+    exchangeUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
+    exchangeUrl.searchParams.set("redirect_uri", INSTAGRAM_REDIRECT_URI);
+    exchangeUrl.searchParams.set("code", code);
+    const tokenResponse = await fetch(exchangeUrl.toString());
+    const tokenResult = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokenResult.access_token) {
+      console.error("Instagram Unified Login code exchange failed:", tokenResponse.status);
+      return res.status(502).send("Could not exchange the Instagram authorization code.");
+    }
+
+    const linkedAccounts = [];
+    let accountsUrl = new URL(FACEBOOK_GRAPH_URL + "/me/assigned_instagram_accounts");
+    accountsUrl.searchParams.set("fields", "id,username,name");
+    accountsUrl.searchParams.set("limit", "100");
+    accountsUrl.searchParams.set("access_token", tokenResult.access_token);
+    for (let pageNumber = 0; accountsUrl && pageNumber < 20; pageNumber += 1) {
+      const accountsResponse = await fetch(accountsUrl.toString());
+      const accountsResult = await accountsResponse.json();
+      if (!accountsResponse.ok) {
+        console.error("Instagram assigned account lookup failed:", accountsResult.error?.message || accountsResult.error?.code);
+        return res.status(502).send("Could not retrieve Instagram accounts assigned to the selected business portfolio.");
+      }
+      linkedAccounts.push(...(accountsResult.data || []));
+      accountsUrl = accountsResult.paging?.next ? new URL(accountsResult.paging.next) : null;
+    }
+
+    if (!linkedAccounts.length) {
+      return res.status(400).send("No Instagram professional account was assigned to this business integration. Check the selected business portfolio and Instagram assets in Meta.");
+    }
+
+    for (const instagram of linkedAccounts) {
+      const externalId = String(instagram.id || "");
+      if (!externalId) continue;
+      const { data: account, error: accountError } = await supabase
+        .from("platform_accounts")
+        .upsert({
+          platform: "instagram",
+          external_account_id: externalId,
+          username: instagram.username || externalId,
+          display_name: instagram.name || instagram.username || externalId,
+          account_type: "professional",
+          connected_at: new Date().toISOString(),
+          is_active: true,
+          updated_at: new Date().toISOString()
+        }, { onConflict: "platform,external_account_id" })
+        .select("id")
+        .single();
+      if (accountError || !account) throw new Error("Could not save linked Instagram professional account.");
+
+      await tokenStore.save({
+        platformAccountId: account.id,
+        accessToken: tokenResult.access_token,
+        refreshToken: null,
+        expiresAt: null,
+        scopes: "Instagram Unified Login configuration " + INSTAGRAM_CONFIG_ID
+      });
+    }
+
+    return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=instagram");
+  } catch (err) {
+    console.error("Instagram Unified Login callback failed:", err.message);
+    return res.status(500).send("Instagram authorization failed. Check backend logs.");
+  }
+});
+
+app.get("/sync-instagram", async (req, res) => {
+  if (!supabase || !instagramTokenProvider) {
+    return res.status(503).json({ success: false, error: "Instagram integration is not configured." });
+  }
+  try {
+    let accountQuery = supabase.from("platform_accounts")
+      .select("id, external_account_id")
+      .eq("platform", "instagram")
+      .eq("is_active", true);
+    if (req.query.account_id !== undefined) {
+      const accountId = Number(req.query.account_id);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    if (!accounts?.length) return res.status(404).json({ success: false, error: "No connected Instagram professional account found." });
+
+    let totalSynced = 0;
+    for (const account of accounts) {
+      const accessToken = await instagramTokenProvider.getAccessToken(account.id);
+      let after = null;
+      let pageCount = 0;
+      do {
+        const url = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/media");
+        url.searchParams.set("fields", "id,caption,media_type,media_product_type,permalink,thumbnail_url,timestamp,like_count,comments_count,total_views_count,saved_count,shares_count,total_like_count,total_comments_count");
+        url.searchParams.set("limit", "50");
+        url.searchParams.set("access_token", accessToken);
+        if (after) url.searchParams.set("after", after);
+        const response = await fetch(url.toString());
+        const result = await response.json();
+        if (!response.ok) throw new Error("Instagram media request failed.");
+
+        const rows = (result.data || []).map(media => ({
+          platform_account_id: account.id,
+          platform_video_id: media.id,
+          title: (media.caption || "").slice(0, 250) || media.media_type || "Instagram media",
+          description: media.caption || null,
+          created_at: media.timestamp || null,
+          permalink: media.permalink || null,
+          thumbnail_url: media.thumbnail_url || null,
+          platform_metadata: {
+            media_type: media.media_type || null,
+            views: Number(media.total_views_count || 0),
+            likes: Number(media.total_like_count ?? media.like_count ?? 0),
+            comments: Number(media.total_comments_count ?? media.comments_count ?? 0),
+            saves: Number(media.saved_count || 0),
+            shares: Number(media.shares_count || 0)
+          }
+        }));
+        if (rows.length) {
+          const { data: saved, error: saveError } = await supabase
+            .from("social_videos")
+            .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
+            .select("id, platform_video_id");
+          if (saveError || !saved) throw new Error("Could not save Instagram media.");
+          const byId = new Map(rows.map(row => [row.platform_video_id, row]));
+          const history = saved.map(item => {
+            const row = byId.get(item.platform_video_id);
+            return {
+              social_video_id: item.id,
+              views: row.platform_metadata.views,
+              likes: row.platform_metadata.likes,
+              comments: row.platform_metadata.comments,
+              shares: row.platform_metadata.shares,
+              saves: row.platform_metadata.saves,
+              metrics_extra: { platform: "instagram", media_type: row.platform_metadata.media_type, saves: row.platform_metadata.saves, shares: row.platform_metadata.shares }
+            };
+          });
+          const { error: historyError } = await supabase.from("social_stats_history").insert(history);
+          if (historyError) throw new Error("Could not save Instagram statistics.");
+          totalSynced += saved.length;
+        }
+        after = result.paging?.cursors?.after || null;
+        pageCount += 1;
+      } while (after && pageCount < 100);
+    }
+    return res.json({ success: true, synced: totalSynced, accounts: accounts.length });
+  } catch (err) {
+    console.error("Instagram sync failed:", err.message);
+    return res.status(500).json({ success: false, error: "Instagram synchronization failed." });
+  }
+});
+
+app.get("/oauth/facebook", (req, res) => {
+  if (!FACEBOOK_APP_ID || !FACEBOOK_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("Facebook OAuth is not configured on the backend.");
+  }
+  const stateValue = crypto.randomBytes(32).toString("hex");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  pendingFacebookStates.set(stateValue, Date.now());
+  for (const [key, createdAt] of pendingFacebookStates) {
+    if (Date.now() - createdAt > 10 * 60 * 1000) pendingFacebookStates.delete(key);
+  }
+
+  const url = new URL("https://www.facebook.com/" + FACEBOOK_GRAPH_VERSION + "/dialog/oauth");
+  url.searchParams.set("client_id", FACEBOOK_APP_ID);
+  url.searchParams.set("redirect_uri", FACEBOOK_REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "pages_show_list,pages_read_engagement,pages_read_user_content");
+  url.searchParams.set("state", stateValue + "." + signature);
+  return res.json({ authorization_url: url.toString() });
+});
+
+app.get("/auth/facebook/callback", async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  if (error) return res.status(400).send("Facebook authorization failed: " + String(error_description || error));
+  if (typeof code !== "string" || typeof state !== "string") {
+    return res.status(400).send("Missing Facebook authorization response.");
+  }
+  if (!FACEBOOK_APP_ID || !FACEBOOK_APP_SECRET || !FACEBOOK_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("Facebook OAuth backend configuration is incomplete.");
+  }
+
+  const separator = state.lastIndexOf(".");
+  const stateValue = state.slice(0, separator);
+  const suppliedSignature = state.slice(separator + 1);
+  const createdAt = pendingFacebookStates.get(stateValue);
+  if (separator < 1 || !createdAt || Date.now() - createdAt > 10 * 60 * 1000) {
+    pendingFacebookStates.delete(stateValue);
+    return res.status(400).send("Facebook OAuth state expired. Please try again.");
+  }
+  const expectedSignature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  const supplied = Buffer.from(suppliedSignature);
+  const expected = Buffer.from(expectedSignature);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    pendingFacebookStates.delete(stateValue);
+    return res.status(400).send("Facebook OAuth state validation failed.");
+  }
+  pendingFacebookStates.delete(stateValue);
+
+  try {
+    const exchangeUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
+    exchangeUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
+    exchangeUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
+    exchangeUrl.searchParams.set("redirect_uri", FACEBOOK_REDIRECT_URI);
+    exchangeUrl.searchParams.set("code", code);
+    const shortResponse = await fetch(exchangeUrl.toString());
+    const shortToken = await shortResponse.json();
+    if (!shortResponse.ok || !shortToken.access_token) {
+      console.error("Facebook code exchange failed:", shortResponse.status);
+      return res.status(502).send("Could not exchange the Facebook authorization code.");
+    }
+
+    const longUrl = new URL(FACEBOOK_GRAPH_URL + "/oauth/access_token");
+    longUrl.searchParams.set("grant_type", "fb_exchange_token");
+    longUrl.searchParams.set("client_id", FACEBOOK_APP_ID);
+    longUrl.searchParams.set("client_secret", FACEBOOK_APP_SECRET);
+    longUrl.searchParams.set("fb_exchange_token", shortToken.access_token);
+    const longResponse = await fetch(longUrl.toString());
+    const longToken = await longResponse.json();
+    if (!longResponse.ok || !longToken.access_token) {
+      console.error("Facebook long-lived token exchange failed:", longResponse.status);
+      return res.status(502).send("Could not obtain a long-lived Facebook token.");
+    }
+
+    const pages = [];
+    let nextUrl = new URL(FACEBOOK_GRAPH_URL + "/me/accounts");
+    nextUrl.searchParams.set("fields", "id,name,access_token,category,tasks");
+    nextUrl.searchParams.set("limit", "100");
+    nextUrl.searchParams.set("access_token", longToken.access_token);
+    for (let pageNumber = 0; nextUrl && pageNumber < 20; pageNumber += 1) {
+      const pagesResponse = await fetch(nextUrl.toString());
+      const pageData = await pagesResponse.json();
+      if (!pagesResponse.ok) {
+        console.error("Facebook Page listing failed:", pagesResponse.error?.message || pagesResponse.error?.code);
+        return res.status(502).send("Could not list the Facebook Pages available to this account.");
+      }
+      pages.push(...(pageData.data || []));
+      nextUrl = pageData.paging?.next ? new URL(pageData.paging.next) : null;
+    }
+
+    if (!pages.length) {
+      return res.status(400).send("No Facebook Pages were granted to this app. Check pages_show_list permission.");
+    }
+
+    let savedCount = 0;
+    for (const page of pages) {
+      if (!page.id || !page.access_token) continue;
+      const { data: account, error: accountError } = await supabase
+        .from("platform_accounts")
+        .upsert({
+          platform: "facebook",
+          external_account_id: String(page.id),
+          username: String(page.id),
+          display_name: page.name || String(page.id),
+          account_type: "page",
+          connected_at: new Date().toISOString(),
+          is_active: true,
+          updated_at: new Date().toISOString()
+        }, { onConflict: "platform,external_account_id" })
+        .select("id")
+        .single();
+      if (accountError || !account) throw new Error("Could not save Facebook Page account.");
+      await tokenStore.save({
+        platformAccountId: account.id,
+        accessToken: page.access_token,
+        refreshToken: null,
+        expiresAt: null,
+        scopes: "pages_show_list,pages_read_engagement,pages_read_user_content"
+      });
+      savedCount += 1;
+    }
+
+    if (!savedCount) throw new Error("No Facebook Page access tokens were returned.");
+    return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=facebook");
+  } catch (err) {
+    console.error("Facebook OAuth callback failed:", err.message);
+    return res.status(500).send("Facebook authorization failed. Check backend logs.");
+  }
+});
+
+app.get("/sync-facebook", async (req, res) => {
+  if (!supabase || !facebookTokenProvider) {
+    return res.status(503).json({ success: false, error: "Facebook integration is not configured." });
+  }
+  try {
+    let accountQuery = supabase.from("platform_accounts")
+      .select("id, external_account_id")
+      .eq("platform", "facebook")
+      .eq("is_active", true);
+    if (req.query.account_id !== undefined) {
+      const accountId = Number(req.query.account_id);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    if (!accounts?.length) return res.status(404).json({ success: false, error: "No connected Facebook Page found." });
+
+    let totalSynced = 0;
+    for (const account of accounts) {
+      const accessToken = await facebookTokenProvider.getAccessToken(account.id);
+      const pageUrl = new URL(FACEBOOK_GRAPH_URL + "/" + encodeURIComponent(account.external_account_id) + "/videos");
+      pageUrl.searchParams.set("fields", "id,description,created_time,permalink_url,picture,views,likes.limit(0).summary(true),comments.limit(0).summary(true)");
+      pageUrl.searchParams.set("limit", "50");
+      pageUrl.searchParams.set("access_token", accessToken);
+      let nextUrl = pageUrl;
+      for (let pageNumber = 0; nextUrl && pageNumber < 100; pageNumber += 1) {
+        const response = await fetch(nextUrl.toString());
+        const result = await response.json();
+        if (!response.ok) {
+          console.error("Facebook video listing failed:", result.error?.message || result.error?.code);
+          throw new Error("Facebook Page video request failed. Check Page permissions.");
+        }
+
+        const rows = (result.data || []).map(video => ({
+          platform_account_id: account.id,
+          platform_video_id: String(video.id),
+          title: (video.description || "Facebook video").slice(0, 250),
+          description: video.description || null,
+          created_at: video.created_time || null,
+          permalink: video.permalink_url || null,
+          thumbnail_url: video.picture || null,
+          platform_metadata: {
+            views: Number(video.views || 0),
+            likes: Number(video.likes?.summary?.total_count || 0),
+            comments: Number(video.comments?.summary?.total_count || 0)
+          }
+        }));
+        if (rows.length) {
+          const { data: saved, error: saveError } = await supabase
+            .from("social_videos")
+            .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
+            .select("id, platform_video_id");
+          if (saveError || !saved) throw new Error("Could not save Facebook videos.");
+          const byId = new Map(rows.map(row => [row.platform_video_id, row]));
+          const history = saved.map(item => {
+            const row = byId.get(item.platform_video_id);
+            return {
+              social_video_id: item.id,
+              views: row.platform_metadata.views,
+              likes: row.platform_metadata.likes,
+              comments: row.platform_metadata.comments,
+              shares: 0,
+              metrics_extra: { platform: "facebook" }
+            };
+          });
+          const { error: historyError } = await supabase.from("social_stats_history").insert(history);
+          if (historyError) throw new Error("Could not save Facebook video statistics.");
+          totalSynced += saved.length;
+        }
+        nextUrl = result.paging?.next ? new URL(result.paging.next) : null;
+      }
+    }
+    return res.json({ success: true, synced: totalSynced, accounts: accounts.length });
+  } catch (err) {
+    console.error("Facebook sync failed:", err.message);
+    return res.status(500).json({ success: false, error: "Facebook synchronization failed." });
+  }
+});
+
+app.get("/oauth/youtube", (req, res) => {
+  if (!YOUTUBE_CLIENT_ID || !YOUTUBE_REDIRECT_URI || !SESSION_SECRET) {
+    return res.status(503).send("YouTube OAuth is not configured on the backend.");
+  }
+
+  const stateValue = crypto.randomBytes(32).toString("hex");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  pendingYouTubeStates.set(stateValue, Date.now());
+
+  for (const [key, createdAt] of pendingYouTubeStates) {
+    if (Date.now() - createdAt > 10 * 60 * 1000) pendingYouTubeStates.delete(key);
+  }
+
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.searchParams.set("client_id", YOUTUBE_CLIENT_ID);
+  url.searchParams.set("redirect_uri", YOUTUBE_REDIRECT_URI);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", "https://www.googleapis.com/auth/youtube.readonly");
+  url.searchParams.set("access_type", "offline");
+  url.searchParams.set("prompt", "consent");
+  url.searchParams.set("include_granted_scopes", "true");
+  url.searchParams.set("state", stateValue + "." + signature);
+  return res.json({ authorization_url: url.toString() });
+});
+
+app.get("/auth/youtube/callback", async (req, res) => {
+  const { code, state, error, error_description } = req.query;
+  if (error) return res.status(400).send("YouTube authorization failed: " + String(error_description || error));
+  if (typeof code !== "string" || typeof state !== "string") {
+    return res.status(400).send("Missing YouTube authorization response.");
+  }
+  if (!YOUTUBE_CLIENT_ID || !YOUTUBE_CLIENT_SECRET || !YOUTUBE_REDIRECT_URI || !SESSION_SECRET || !supabase) {
+    return res.status(503).send("YouTube OAuth backend configuration is incomplete.");
+  }
+
+  const separator = state.lastIndexOf(".");
+  const stateValue = state.slice(0, separator);
+  const suppliedSignature = state.slice(separator + 1);
+  const createdAt = pendingYouTubeStates.get(stateValue);
+  if (separator < 1 || !createdAt || Date.now() - createdAt > 10 * 60 * 1000) {
+    pendingYouTubeStates.delete(stateValue);
+    return res.status(400).send("YouTube OAuth state expired. Please try again.");
+  }
+
+  const expectedSignature = crypto.createHmac("sha256", SESSION_SECRET).update(stateValue).digest("hex");
+  const supplied = Buffer.from(suppliedSignature);
+  const expected = Buffer.from(expectedSignature);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+    pendingYouTubeStates.delete(stateValue);
+    return res.status(400).send("YouTube OAuth state validation failed.");
+  }
+  pendingYouTubeStates.delete(stateValue);
+
+  try {
+    const body = new URLSearchParams({
+      code,
+      client_id: YOUTUBE_CLIENT_ID,
+      client_secret: YOUTUBE_CLIENT_SECRET,
+      redirect_uri: YOUTUBE_REDIRECT_URI,
+      grant_type: "authorization_code"
+    });
+    const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body
+    });
+    const tokens = await tokenResponse.json();
+    if (!tokenResponse.ok || !tokens.access_token) {
+      console.error("YouTube code exchange failed:", tokenResponse.status);
+      return res.status(502).send("Could not exchange the YouTube authorization code.");
+    }
+
+    const channelResponse = await fetch(
+      "https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics,contentDetails&mine=true",
+      { headers: { Authorization: "Bearer " + tokens.access_token } }
+    );
+    const channelData = await channelResponse.json();
+    const channel = channelData.items?.[0];
+    if (!channelResponse.ok || !channel?.id) {
+      console.error("YouTube channel lookup failed:", channelData.error?.message || channelResponse.status);
+      return res.status(502).send("Could not retrieve the authorized YouTube channel.");
+    }
+
+    const { data: account, error: accountError } = await supabase
+      .from("platform_accounts")
+      .upsert({
+        platform: "youtube",
+        external_account_id: channel.id,
+        username: channel.snippet?.customUrl || channel.id,
+        display_name: channel.snippet?.title || channel.id,
+        avatar_url: channel.snippet?.thumbnails?.default?.url || null,
+        account_type: "channel",
+        connected_at: new Date().toISOString(),
+        is_active: true,
+        updated_at: new Date().toISOString()
+      }, { onConflict: "platform,external_account_id" })
+      .select("id")
+      .single();
+
+    if (accountError || !account) {
+      console.error("YouTube account save failed:", accountError?.code);
+      return res.status(500).send("Could not save the YouTube channel.");
+    }
+
+    await tokenStore.save({
+      platformAccountId: account.id,
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      expiresAt: tokens.expires_in ? Date.now() + Number(tokens.expires_in) * 1000 : null,
+      scopes: tokens.scope || "https://www.googleapis.com/auth/youtube.readonly"
+    });
+
+    await supabase.from("platform_stats_history").insert({
+      platform_account_id: account.id,
+      followers: Number(channel.statistics?.subscriberCount || 0),
+      total_views: Number(channel.statistics?.viewCount || 0),
+      metrics_extra: { video_count: Number(channel.statistics?.videoCount || 0) }
+    });
+
+    return res.redirect("https://craciunalex49.github.io/football-ai-strategist/?connected=youtube");
+  } catch (err) {
+    console.error("YouTube OAuth callback failed:", err.message);
+    return res.status(500).send("YouTube authorization failed. Check backend logs.");
+  }
+});
+
+app.get("/sync-youtube", async (req, res) => {
+  if (!supabase || !youtubeTokenProvider) {
+    return res.status(503).json({ success: false, error: "YouTube integration is not configured." });
+  }
+
+  try {
+    const accountIdValue = req.query.account_id;
+    let accountQuery = supabase.from("platform_accounts")
+      .select("id, external_account_id")
+      .eq("platform", "youtube")
+      .eq("is_active", true);
+    if (accountIdValue !== undefined) {
+      const accountId = Number(accountIdValue);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    if (!accounts?.length) return res.status(404).json({ success: false, error: "No connected YouTube channel found." });
+
+    let totalSynced = 0;
+    for (const account of accounts) {
+      const accessToken = await youtubeTokenProvider.getAccessToken(account.id);
+      const channelResponse = await fetch(
+        "https://www.googleapis.com/youtube/v3/channels?part=contentDetails,statistics&mine=true",
+        { headers: { Authorization: "Bearer " + accessToken } }
+      );
+      const channelData = await channelResponse.json();
+      const channel = channelData.items?.find(item => item.id === account.external_account_id);
+      const uploadsPlaylistId = channel?.contentDetails?.relatedPlaylists?.uploads;
+      if (!channelResponse.ok || !uploadsPlaylistId) {
+        throw new Error("Could not retrieve the uploads playlist for YouTube account " + account.id);
+      }
+
+      let pageToken = null;
+      let pageCount = 0;
+      const videoIds = [];
+      do {
+        const params = new URLSearchParams({
+          part: "contentDetails",
+          playlistId: uploadsPlaylistId,
+          maxResults: "50"
+        });
+        if (pageToken) params.set("pageToken", pageToken);
+        const playlistResponse = await fetch(
+          "https://www.googleapis.com/youtube/v3/playlistItems?" + params.toString(),
+          { headers: { Authorization: "Bearer " + accessToken } }
+        );
+        const playlistData = await playlistResponse.json();
+        if (!playlistResponse.ok) throw new Error("YouTube playlist request failed.");
+        videoIds.push(...(playlistData.items || []).map(item => item.contentDetails?.videoId).filter(Boolean));
+        pageToken = playlistData.nextPageToken || null;
+        pageCount += 1;
+      } while (pageToken && pageCount < 100);
+
+      for (let offset = 0; offset < videoIds.length; offset += 50) {
+        const batch = videoIds.slice(offset, offset + 50);
+        if (!batch.length) continue;
+        const params = new URLSearchParams({
+          part: "snippet,contentDetails,statistics",
+          id: batch.join(",")
+        });
+        const videosResponse = await fetch(
+          "https://www.googleapis.com/youtube/v3/videos?" + params.toString(),
+          { headers: { Authorization: "Bearer " + accessToken } }
+        );
+        const videosData = await videosResponse.json();
+        if (!videosResponse.ok) throw new Error("YouTube video statistics request failed.");
+
+        const rows = (videosData.items || []).map(video => {
+          const durationMatch = String(video.contentDetails?.duration || "").match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
+          const duration = durationMatch
+            ? Number(durationMatch[1] || 0) * 3600 + Number(durationMatch[2] || 0) * 60 + Number(durationMatch[3] || 0)
+            : null;
+          return {
+            platform_account_id: account.id,
+            platform_video_id: video.id,
+            title: video.snippet?.title || null,
+            description: video.snippet?.description || null,
+            created_at: video.snippet?.publishedAt || null,
+            duration,
+            permalink: "https://www.youtube.com/watch?v=" + video.id,
+            thumbnail_url: video.snippet?.thumbnails?.high?.url || video.snippet?.thumbnails?.default?.url || null,
+            platform_metadata: {
+              views: Number(video.statistics?.viewCount || 0),
+              likes: Number(video.statistics?.likeCount || 0),
+              comments: Number(video.statistics?.commentCount || 0)
+            }
+          };
+        });
+
+        if (!rows.length) continue;
+        const { data: saved, error: saveError } = await supabase
+          .from("social_videos")
+          .upsert(rows, { onConflict: "platform_account_id,platform_video_id" })
+          .select("id, platform_video_id");
+        if (saveError || !saved) throw new Error("Could not save YouTube videos.");
+
+        const rowById = new Map(rows.map(row => [row.platform_video_id, row]));
+        const historyRows = saved.map(video => {
+          const row = rowById.get(video.platform_video_id);
+          return {
+            social_video_id: video.id,
+            views: row.platform_metadata.views,
+            likes: row.platform_metadata.likes,
+            comments: row.platform_metadata.comments,
+            shares: 0,
+            metrics_extra: { platform: "youtube" }
+          };
+        });
+        const { error: historyError } = await supabase.from("social_stats_history").insert(historyRows);
+        if (historyError) throw new Error("Could not save YouTube video statistics.");
+        totalSynced += saved.length;
+      }
+    }
+
+    return res.json({ success: true, synced: totalSynced, accounts: accounts.length });
+  } catch (err) {
+    console.error("YouTube sync failed:", err.message);
+    return res.status(500).json({ success: false, error: "YouTube synchronization failed." });
+  }
+});
+
+app.get("/platform-health", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({
+      success: false,
+      status: "error",
+      error: "Supabase is not configured."
+    });
+  }
+
+  const tables = [
+    "platform_accounts",
+    "platform_tokens",
+    "social_videos",
+    "social_stats_history",
+    "social_analytics",
+    "platform_stats_history"
+  ];
+
+  const checks = await Promise.all(tables.map(async table => {
+    try {
+      const { count, error } = await supabase
+        .from(table)
+        .select("id", { count: "exact", head: true });
+      return {
+        table,
+        status: error ? "error" : "ok",
+        count: error ? null : count
+      };
+    } catch (error) {
+      return { table, status: "error", count: null };
+    }
+  }));
+
+  const ready = checks.every(check => check.status === "ok");
+  return res.status(ready ? 200 : 503).json({
+    success: ready,
+    status: ready ? "ready" : "needs_attention",
+    tables: checks
+  });
+});
+
+app.get("/platform-accounts", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({ success: false, error: "Supabase is not configured." });
+  }
+
+  try {
+    const data = await fetchAllRows((start, end) =>
+      supabase
+        .from("platform_accounts")
+        .select("id, platform, external_account_id, username, display_name, avatar_url, account_type, connected_at, is_active")
+        .order("connected_at", { ascending: false })
+        .range(start, end)
+    );
+
+    return res.json({
+      success: true,
+      accounts: data || [],
+      platforms: ["tiktok", "instagram", "facebook", "youtube"]
+    });
+  } catch (err) {
+    console.error("Platform accounts request failed:", err.code || err.message);
+    return res.status(500).json({
+      success: false,
+      error: "Could not load connected platform accounts."
+    });
+  }
+});
+
+app.get("/platform-overview", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({ success: false, error: "Supabase is not configured." });
+  }
+
+  try {
+    const { data: accounts, error: accountsError } = await supabase
+      .from("platform_accounts")
+      .select("id, platform, username, display_name, avatar_url, connected_at, is_active")
+      .eq("is_active", true)
+      .order("connected_at", { ascending: false });
+
+    if (accountsError) throw accountsError;
+
+    const accountIds = (accounts || []).map(account => account.id);
+    if (accountIds.length === 0) {
+      return res.json({
+        success: true,
+        accounts: [],
+        summary: {
+          connected_accounts: 0,
+          total_videos: 0,
+          total_views: 0,
+          total_likes: 0,
+          total_comments: 0,
+          total_shares: 0
+        },
+        by_platform: {}
+      });
+    }
+
+    const videos = await fetchAllRows((start, end) =>
+      supabase
+        .from("social_videos")
+        .select("id, platform_account_id, platform_video_id, title, description, created_at, permalink, thumbnail_url")
+        .in("platform_account_id", accountIds)
+        .range(start, end)
+    );
+
+    const videoIds = (videos || []).map(video => video.id);
+    let history = [];
+    if (videoIds.length > 0) {
+      history = await fetchAllRows((start, end) =>
+        supabase
+          .from("social_stats_history")
+          .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves")
+          .in("social_video_id", videoIds)
+          .order("recorded_at", { ascending: false })
+          .range(start, end)
+      );
+    }
+
+    const latestByVideo = new Map();
+    for (const snapshot of history) {
+      if (!latestByVideo.has(snapshot.social_video_id)) {
+        latestByVideo.set(snapshot.social_video_id, snapshot);
+      }
+    }
+
+    const accountById = new Map((accounts || []).map(account => [account.id, account]));
+    const byPlatform = {};
+    const summary = {
+      connected_accounts: accounts.length,
+      total_videos: videos?.length || 0,
+      total_views: 0,
+      total_likes: 0,
+      total_comments: 0,
+      total_shares: 0
+    };
+
+    for (const video of videos || []) {
+      const platform = accountById.get(video.platform_account_id)?.platform;
+      if (!platform) continue;
+      const stats = latestByVideo.get(video.id) || {};
+      if (!byPlatform[platform]) {
+        byPlatform[platform] = {
+          accounts: accounts.filter(account => account.platform === platform).length,
+          videos: 0, views: 0, likes: 0, comments: 0, shares: 0
+        };
+      }
+      const bucket = byPlatform[platform];
+      bucket.videos += 1;
+      for (const metric of ["views", "likes", "comments", "shares"]) {
+        const value = Number(stats[metric] || 0);
+        bucket[metric] += value;
+        summary["total_" + metric] += value;
+      }
+    }
+
+    return res.json({
+      success: true,
+      accounts,
+      summary,
+      by_platform: byPlatform
+    });
+  } catch (err) {
+    console.error("Platform overview failed:", err.code || err.message);
+    return res.status(500).json({
+      success: false,
+      error: "Could not build the multi-platform overview."
+    });
+  }
+});
+
+app.get("/platform-videos", async (req, res) => {
+  if (!supabase) {
+    return res.status(500).json({ success: false, error: "Supabase is not configured." });
+  }
+
+  const platform = String(req.query.platform || "").toLowerCase();
+  const accountIdValue = req.query.account_id;
+  if (!["tiktok", "instagram", "facebook", "youtube"].includes(platform)) {
+    return res.status(400).json({ success: false, error: "A valid platform is required." });
+  }
+
+  try {
+    let accountQuery = supabase
+      .from("platform_accounts")
+      .select("id")
+      .eq("platform", platform)
+      .eq("is_active", true);
+
+    if (accountIdValue !== undefined) {
+      const accountId = Number(accountIdValue);
+      if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+        return res.status(400).json({ success: false, error: "Invalid account_id." });
+      }
+      accountQuery = accountQuery.eq("id", accountId);
+    }
+
+    const { data: accounts, error: accountError } = await accountQuery;
+    if (accountError) throw accountError;
+    const accountIds = (accounts || []).map(account => account.id);
+    if (accountIds.length === 0) {
+      return res.json({ success: true, platform, videos: [] });
+    }
+
+    const videos = await fetchAllRows((start, end) =>
+      supabase
+        .from("social_videos")
+        .select("*")
+        .in("platform_account_id", accountIds)
+        .order("created_at", { ascending: false })
+        .range(start, end)
+    );
+
+    const videoIds = (videos || []).map(video => video.id);
+    let history = [];
+    if (videoIds.length > 0) {
+      history = await fetchAllRows((start, end) =>
+        supabase
+          .from("social_stats_history")
+          .select("social_video_id, recorded_at, views, likes, comments, shares, reach, saves, metrics_extra")
+          .in("social_video_id", videoIds)
+          .order("recorded_at", { ascending: false })
+          .range(start, end)
+      );
+    }
+
+    const latestByVideo = new Map();
+    for (const snapshot of history) {
+      if (!latestByVideo.has(snapshot.social_video_id)) {
+        latestByVideo.set(snapshot.social_video_id, snapshot);
+      }
+    }
+
+    return res.json({
+      success: true,
+      platform,
+      videos: (videos || []).map(video => ({
+        ...video,
+        stats: latestByVideo.get(video.id) || null
+      }))
+    });
+  } catch (err) {
+    console.error("Platform videos request failed:", err.code || err.message);
+    return res.status(500).json({
+      success: false,
+      error: "Could not load videos for this platform."
+    });
+  }
+});
+
 app.get("/videos", async (req, res) => {
   try {
-    if (!currentToken) {
-      await loadStoredToken();
-    }
-
-    if (!currentToken) {
-      return res.status(401).send(
-        'TikTok is not connected. <a href="/oauth">Connect with TikTok</a>'
-      );
-    }
-
-    try {
-      await refreshTikTokToken();
-    } catch (err) {
-      console.error("TikTok connection refresh failed:", err.message);
-      return res.status(401).send(
-        'TikTok connection needs attention. <a href="/oauth">Reconnect with TikTok</a>'
-      );
-    }
+    const { accountId, accessToken } = await getTikTokAccessToken(req.query.account_id);
 
     const fields = [
       "id",
@@ -490,7 +1519,7 @@ app.get("/videos", async (req, res) => {
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${currentToken.access_token}`,
+          Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({ max_count: 20 })
@@ -529,7 +1558,7 @@ app.get("/sync-videos", async (req, res) => {
       });
     }
 
-    await refreshTikTokToken();
+    const { accountId, accessToken } = await getTikTokAccessToken(req.query.account_id);
 
     const fields = [
       "id",
@@ -564,7 +1593,7 @@ app.get("/sync-videos", async (req, res) => {
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${currentToken.access_token}`,
+            Authorization: `Bearer ${accessToken}`,
             "Content-Type": "application/json"
           },
           body: JSON.stringify(body)
@@ -645,6 +1674,62 @@ app.get("/sync-videos", async (req, res) => {
           });
         }
 
+        const socialRows = rows.map((row) => ({
+          platform_account_id: accountId,
+          platform_video_id: row.video_id,
+          title: row.title,
+          description: row.description,
+          created_at: row.create_time,
+          duration: row.duration,
+          permalink: row.share_url,
+          thumbnail_url: row.cover_image_url,
+          platform_metadata: {}
+        }));
+
+        const { data: savedSocialVideos, error: socialVideoError } = await supabase
+          .from("social_videos")
+          .upsert(socialRows, {
+            onConflict: "platform_account_id,platform_video_id"
+          })
+          .select("id, platform_video_id");
+
+        if (socialVideoError || !savedSocialVideos) {
+          console.error("Could not save unified TikTok videos:", socialVideoError?.code);
+          return res.status(500).json({
+            error: "TikTok videos were saved to the legacy tables, but not to the unified tables.",
+            code: socialVideoError?.code || null,
+            synced,
+            pages
+          });
+        }
+
+        const statsByVideoId = new Map(rows.map(row => [row.video_id, row]));
+        const socialHistoryRows = savedSocialVideos.map((video) => {
+          const row = statsByVideoId.get(video.platform_video_id);
+          return {
+            social_video_id: video.id,
+            recorded_at: new Date().toISOString(),
+            views: row.view_count,
+            likes: row.like_count,
+            comments: row.comment_count,
+            shares: row.share_count
+          };
+        });
+
+        const { error: socialHistoryError } = await supabase
+          .from("social_stats_history")
+          .insert(socialHistoryRows);
+
+        if (socialHistoryError) {
+          console.error("Could not save unified TikTok stats:", socialHistoryError.code);
+          return res.status(500).json({
+            error: "TikTok videos were saved, but unified statistics history could not be saved.",
+            code: socialHistoryError.code,
+            synced,
+            pages
+          });
+        }
+
         synced += rows.length;
       }
 
@@ -693,6 +1778,19 @@ app.get("/sync-videos", async (req, res) => {
     });
   }
 });
+async function getTikTokVideoIdsForAccount(accountId) {
+  const { data, error } = await supabase
+    .from("social_videos")
+    .select("platform_video_id")
+    .eq("platform_account_id", accountId);
+
+  if (error) {
+    throw new Error("Could not load videos for the selected TikTok account.");
+  }
+
+  return [...new Set((data || []).map(row => row.platform_video_id).filter(Boolean))];
+}
+
 app.get("/analyze-videos", async (req, res) => {
   try {
     if (!supabase) {
@@ -701,11 +1799,28 @@ app.get("/analyze-videos", async (req, res) => {
       });
     }
 
-    const { data: videos, error: videosError } = await supabase
+    let videoQuery = supabase
       .from("tiktok_videos")
       .select(
         "video_id, title, description, view_count, like_count, comment_count, share_count"
       );
+
+    if (req.query.account_id !== undefined) {
+      const accountId = await resolveTikTokAccountId(req.query.account_id);
+      const videoIds = await getTikTokVideoIdsForAccount(accountId);
+      if (videoIds.length === 0) {
+        return res.json({
+          success: true,
+          analyzed: 0,
+          average_engagement_rate: null,
+          videos: [],
+          message: "No videos found for this TikTok account. Sync videos first."
+        });
+      }
+      videoQuery = videoQuery.in("video_id", videoIds);
+    }
+
+    const { data: videos, error: videosError } = await videoQuery;
 
     if (videosError) {
       console.error("Could not load videos for analysis:", videosError.code);
@@ -847,11 +1962,27 @@ app.get("/video-growth", async (req, res) => {
     const pageSize = 1000;
 
     while (true) {
-      const { data, error } = await supabase
+      let historyQuery = supabase
         .from("video_stats_history")
         .select(
           "video_id, recorded_at, view_count, like_count, comment_count, share_count"
-        )
+        );
+
+      if (req.query.account_id !== undefined) {
+        const accountId = await resolveTikTokAccountId(req.query.account_id);
+        const videoIds = await getTikTokVideoIdsForAccount(accountId);
+        if (videoIds.length === 0) {
+          return res.json({
+            success: true,
+            videos_compared: 0,
+            note: "No videos found for this TikTok account.",
+            top_by_view_growth: []
+          });
+        }
+        historyQuery = historyQuery.in("video_id", videoIds);
+      }
+
+      const { data, error } = await historyQuery
         .order("video_id", { ascending: true })
         .order("recorded_at", { ascending: false })
         .range(start, start + pageSize - 1);

@@ -1,0 +1,27 @@
+name: Backend tests
+
+on:
+  push:
+    branches:
+      - feature/multi-platform-backend
+      - feature/platform-aware-creator-dashboard
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check backend syntax
+        run: node --check server.js
+      - name: Check frontend JavaScript syntax
+        run: node -e "const fs=require('fs'); const html=fs.readFileSync('index.html','utf8'); const scripts=[...html.matchAll(/<script>([\\s\\S]*?)<\\/script>/g)]; if (!scripts.length) throw new Error('No inline script found'); for (const script of scripts) new Function(script[1]);"
+      - name: Run tests
+        run: npm test
