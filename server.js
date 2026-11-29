@@ -2791,7 +2791,8 @@ for (let attempt = 0; attempt < maxAttempts; attempt++) {
           }
         ],
         generationConfig: {
-          temperature: 0.7,
+          temperature: 0.35,
+          maxOutputTokens: 8192,
           responseMimeType: "application/json"
         }
       })
@@ -2842,7 +2843,7 @@ for (let attempt = 0; attempt < maxAttempts; attempt++) {
 }
     const result = await response.json();
 
-const content = (result.candidates?.[0]?.content?.parts || [])
+let content = (result.candidates?.[0]?.content?.parts || [])
   .map(part => part.text || "")
   .join("");
 
@@ -2856,15 +2857,60 @@ const content = (result.candidates?.[0]?.content?.parts || [])
 
 try {
   generated = JSON.parse(content);
-} catch (error) {
-  console.error("GEMINI INVALID JSON:", {
-    message: error.message,
-    response: content.slice(0, 3000)
+} catch (firstParseError) {
+  console.warn("Gemini returned invalid JSON; retrying once with stricter output instructions:", {
+    message: firstParseError.message,
+    finishReason: result.candidates?.[0]?.finishReason || "unknown",
+    responseLength: content.length
   });
 
-  return res.status(502).json({
-    error: "The AI service returned invalid JSON. Try again."
-  });
+  try {
+    const retryResponse = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": process.env.GEMINI_API_KEY
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: systemPrompt + "\\n\\nIMPORTANT: Return one complete, strictly valid JSON object. Never use trailing commas. Do not truncate the response." }]
+          },
+          contents: [{
+            role: "user",
+            parts: [{ text: prompt + "\\n\\nRETRY: Generate the complete result again. Output valid JSON only, with exactly five ideas and all required fields. Keep scripts concise enough to fit in the response limit. Do not add Markdown fences or commentary." }]
+          }],
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 8192,
+            responseMimeType: "application/json"
+          }
+        })
+      }
+    );
+
+    if (!retryResponse.ok) {
+      const retryError = await retryResponse.text();
+      throw new Error(`Gemini retry failed with HTTP ${retryResponse.status}: ${retryError.slice(0, 500)}`);
+    }
+
+    const retryResult = await retryResponse.json();
+    content = (retryResult.candidates?.[0]?.content?.parts || [])
+      .map(part => part.text || "")
+      .join("");
+
+    generated = JSON.parse(content);
+  } catch (retryError) {
+    console.error("GEMINI JSON RETRY FAILED:", {
+      message: retryError.message,
+      response: content.slice(0, 3000)
+    });
+
+    return res.status(502).json({
+      error: "AI-ul nu a returnat un JSON valid nici după o nouă încercare. Încearcă din nou."
+    });
+  }
 }
 
 if (!generated || !Array.isArray(generated.ideas)) {
